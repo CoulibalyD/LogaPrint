@@ -1,12 +1,201 @@
-import { BrowserWindow, WebContents } from 'electron';
+import { BrowserWindow, nativeImage, WebContents } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PrintFormat, PrintHtmlOptions, PrintResult, PrinterSelectionSource } from '../shared/types';
+import { canPrintThermalViaSumatra, printThermalViaSumatra } from './windows-thermal-printer';
+import {
+  computeContentBounds,
+  pixelsToHundredthsInch,
+  printImageViaWindowsGdi,
+} from './windows-gdi-printer';
 
 const execFileAsync = promisify(execFile);
+
+/** Facteur de rendu du ticket (2 × 96 dpi = 192 dpi ≈ résolution native 203 dpi des têtes thermiques) */
+const THERMAL_RASTER_SCALE = 2;
+/** Hauteur maximale rastérisée (px CSS) : ~2,1 m de ticket, sous la limite de texture Chromium */
+const THERMAL_RASTER_MAX_HEIGHT_PX = 8000;
+
+/**
+ * Sous Windows, les tickets thermiques passent par le moteur GDI (image) par défaut.
+ * `LOGAPRINT_THERMAL_ENGINE=electron` permet de revenir à l'ancien `webContents.print()`.
+ */
+function shouldUseWindowsGdiThermalEngine(): boolean {
+  if (process.platform !== 'win32') return false;
+  return (process.env.LOGAPRINT_THERMAL_ENGINE || '').trim().toLowerCase() !== 'electron';
+}
+
+const WAIT_TWO_FRAMES_JS =
+  'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+
+export interface ThermalRasterResult {
+  png: Buffer;
+  pixelWidth: number;
+  pixelHeight: number;
+  scale: number;
+}
+
+/**
+ * Rastérise le ticket HTML chargé dans `webContents` en PNG fond blanc :
+ * - émulation `@media print` (même rendu que window.print()),
+ * - rendu haute densité (192 dpi),
+ * - rognage automatique des marges blanches (haut, bas, gauche, droite).
+ */
+export async function rasterizeThermalReceipt(
+  webContents: WebContents,
+  viewportWidthPx: number,
+  scale = THERMAL_RASTER_SCALE,
+): Promise<ThermalRasterResult> {
+  const dbg = webContents.debugger;
+  const attachedHere = !dbg.isAttached();
+  if (attachedHere) {
+    dbg.attach('1.3');
+  }
+
+  try {
+    await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
+    await dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride', {
+      color: { r: 255, g: 255, b: 255, a: 1 },
+    });
+    await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: viewportWidthPx,
+      height: 100,
+      deviceScaleFactor: scale,
+      mobile: false,
+    });
+    await webContents.executeJavaScript(WAIT_TWO_FRAMES_JS, true);
+
+    const measuredHeight: number = await webContents.executeJavaScript(
+      MEASURE_THERMAL_CONTENT_HEIGHT_JS,
+      true,
+    );
+    const measuredWidth: number = await webContents.executeJavaScript(
+      'Math.ceil(Math.max(document.documentElement ? document.documentElement.scrollWidth : 0, document.body ? document.body.scrollWidth : 0))',
+      true,
+    );
+    const contentHeightPx = Math.min(
+      THERMAL_RASTER_MAX_HEIGHT_PX,
+      Math.max(10, Math.ceil(Number(measuredHeight) || 0)),
+    );
+    const contentWidthPx = Math.min(1200, Math.max(viewportWidthPx, Math.ceil(Number(measuredWidth) || 0)));
+
+    await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: contentWidthPx,
+      height: contentHeightPx,
+      deviceScaleFactor: scale,
+      mobile: false,
+    });
+    await webContents.executeJavaScript(WAIT_TWO_FRAMES_JS, true);
+
+    const shot = (await dbg.sendCommand('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: true,
+    })) as { data: string };
+
+    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+    const size = image.getSize();
+    const bounds = computeContentBounds(image.toBitmap(), size.width, size.height);
+    if (!bounds) {
+      throw new Error(
+        'Le rendu du ticket est entièrement blanc (contenu HTML vide ou masqué par une règle @media print).',
+      );
+    }
+
+    // Conserve ~1 mm de marge autour du contenu encré
+    const pad = Math.round(scale * 4);
+    const x = Math.max(0, bounds.left - pad);
+    const y = Math.max(0, bounds.top - pad);
+    const right = Math.min(size.width, bounds.right + 1 + pad);
+    const bottom = Math.min(size.height, bounds.bottom + 1 + pad);
+    const cropped = image.crop({ x, y, width: right - x, height: bottom - y });
+    const croppedSize = cropped.getSize();
+
+    return {
+      png: cropped.toPNG(),
+      pixelWidth: croppedSize.width,
+      pixelHeight: croppedSize.height,
+      scale,
+    };
+  } finally {
+    try {
+      await dbg.sendCommand('Emulation.clearDeviceMetricsOverride');
+    } catch {
+      // Ignore
+    }
+    if (attachedHere) {
+      try {
+        dbg.detach();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+}
+
+/**
+ * Impression d'un ticket thermique sous Windows via GDI (rendu image).
+ * Contourne le bug des pilotes POS-80 qui reçoivent une page vide depuis
+ * `webContents.print({ silent: true })` (petit bout de papier blanc coupé).
+ */
+async function printWindowsThermalViaGdi(params: {
+  webContents: WebContents;
+  printerName: string;
+  selectionSource: PrinterSelectionSource;
+  options?: PrintHtmlOptions;
+  paperWidthMm: number;
+  startedAt: number;
+}): Promise<PrintResult> {
+  const { webContents, printerName, selectionSource, options, paperWidthMm, startedAt } = params;
+  const tmpPng = path.join(
+    os.tmpdir(),
+    `lpm-thermal-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`,
+  );
+
+  try {
+    const raster = await rasterizeThermalReceipt(webContents, mmToPx(paperWidthMm));
+    await fs.writeFile(tmpPng, raster.png);
+
+    await printImageViaWindowsGdi({
+      imagePath: tmpPng,
+      printerName,
+      imageWidthHundredths: pixelsToHundredthsInch(raster.pixelWidth, raster.scale),
+      imageHeightHundredths: pixelsToHundredthsInch(raster.pixelHeight, raster.scale),
+      paperWidthMm,
+      bottomFeedMm: options?.thermalBottomFeedMm ?? 3,
+      copies: options?.copies,
+      jobName: options?.jobName,
+      customPaperSize: (process.env.LOGAPRINT_THERMAL_CUSTOM_PAPER || '').trim() !== '0',
+    });
+
+    return {
+      success: true,
+      format: 'THERMAL_80',
+      printerUsed: printerName,
+      selectionSource,
+      engine: 'windows-gdi',
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      format: 'THERMAL_80',
+      printerUsed: printerName,
+      selectionSource,
+      engine: 'windows-gdi',
+      durationMs: Date.now() - startedAt,
+      errorCode: 'PRINT_FAILED',
+      errorMessage: `Échec de l'impression thermique sur « ${printerName} » : ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  } finally {
+    await fs.unlink(tmpPng).catch(() => undefined);
+  }
+}
 
 const PX_PER_INCH = 96;
 const MM_PER_INCH = 25.4;
@@ -18,6 +207,43 @@ function mmToPx(mm: number): number {
 
 function pxToMicrons(px: number): number {
   return Math.ceil((px / PX_PER_INCH) * MM_PER_INCH * MICRONS_PER_MM);
+}
+
+const EMPTY_TICKET_MESSAGE =
+  'Le ticket à imprimer est vide : impression annulée. Rouvrez le reçu puis réessayez.';
+
+/** Vrai si le HTML ne contient ni texte ni image (une enveloppe `<style>` seule compte comme vide). */
+export function isThermalHtmlEmpty(html: string): boolean {
+  const body = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(head|style|script|title)\b[\s\S]*?<\/\1\s*>/gi, '');
+  if (/<(?:img|svg|canvas)\b/i.test(body)) return false;
+  return body.replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;|&#xa0;/gi, ' ').trim().length === 0;
+}
+
+/** Contrôle après rendu : détecte aussi un ticket dont tout le contenu est masqué par le CSS. */
+const HAS_VISIBLE_CONTENT_JS = `
+(() => {
+  const body = document.body;
+  if (!body) return false;
+  if ((body.innerText || '').trim().length > 0) return true;
+  return Array.from(body.querySelectorAll('img, svg, canvas')).some((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  });
+})();
+`;
+
+class EmptyTicketError extends Error {
+  constructor() {
+    super(EMPTY_TICKET_MESSAGE);
+  }
+}
+
+async function assertThermalContentVisible(webContents: WebContents): Promise<void> {
+  if (!(await webContents.executeJavaScript(HAS_VISIBLE_CONTENT_JS, true))) {
+    throw new EmptyTicketError();
+  }
 }
 
 interface DarwinThermalPageTarget {
@@ -263,6 +489,7 @@ async function printDarwinThermalBatch(params: {
         true,
       );
 
+      await assertThermalContentVisible(printWin.webContents);
       const contentHeightPx: number = await printWin.webContents.executeJavaScript(
         MEASURE_THERMAL_CONTENT_HEIGHT_JS,
         true,
@@ -340,7 +567,7 @@ async function printDarwinThermalBatch(params: {
       selectionSource,
       engine: 'cups-lp',
       durationMs: Date.now() - startedAt,
-      errorCode: 'PRINT_FAILED',
+      errorCode: err instanceof EmptyTicketError ? 'INVALID_PAYLOAD' : 'PRINT_FAILED',
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   } finally {
@@ -515,16 +742,38 @@ export async function printCurrentWebContentsSilently(
 
     if (format === 'THERMAL_80') {
       const paperWidthMm = options?.paperWidthMm ?? 80;
+      await assertThermalContentVisible(webContents);
       const contentHeightPx: number = await webContents.executeJavaScript(
         MEASURE_THERMAL_CONTENT_HEIGHT_JS,
         true,
       );
-      printOptions.margins = { marginType: 'none' };
-      printOptions.pageSize = computeThermalPageSizeMicrons(
+      const thermalPageSize = computeThermalPageSizeMicrons(
         contentHeightPx,
         paperWidthMm,
         options?.thermalBottomFeedMm ?? 2,
       );
+
+      if (canPrintThermalViaSumatra()) {
+        const paperUsed = await printThermalViaSumatra({
+          webContents: webContents,
+          printerName,
+          contentWidthMm: thermalPageSize.width / MICRONS_PER_MM,
+          contentHeightMm: thermalPageSize.height / MICRONS_PER_MM,
+          copies,
+        });
+        return {
+          success: true,
+          format,
+          printerUsed: printerName,
+          selectionSource,
+          engine: 'sumatrapdf',
+          paperUsed,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+
+      printOptions.margins = { marginType: 'none' };
+      printOptions.pageSize = thermalPageSize;
     } else if (format === 'LABEL_ROLL') {
       printOptions.margins = { marginType: 'none' };
       printOptions.pageSize = { width: 50_000, height: 30_000 };
@@ -585,7 +834,7 @@ export async function printCurrentWebContentsSilently(
       selectionSource,
       engine: 'electron-current-page',
       durationMs: Date.now() - startedAt,
-      errorCode: 'PRINT_FAILED',
+      errorCode: err instanceof EmptyTicketError ? 'INVALID_PAYLOAD' : 'PRINT_FAILED',
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   }
@@ -627,6 +876,8 @@ async function printSingleHtmlDocument(params: {
       width: winWidth,
       height: winHeight,
       useContentSize: true,
+      backgroundColor: '#ffffff',
+      paintWhenInitiallyHidden: true,
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
@@ -661,6 +912,17 @@ async function printSingleHtmlDocument(params: {
       true,
     );
 
+    if (format === 'THERMAL_80' && shouldUseWindowsGdiThermalEngine()) {
+      return await printWindowsThermalViaGdi({
+        webContents: printWin.webContents,
+        printerName,
+        selectionSource,
+        options,
+        paperWidthMm,
+        startedAt,
+      });
+    }
+
     const copies = Math.min(20, Math.max(1, Math.floor(options?.copies ?? 1)));
     const printOptions: Electron.WebContentsPrintOptions = {
       silent: true,
@@ -671,6 +933,7 @@ async function printSingleHtmlDocument(params: {
     };
 
     if (format === 'THERMAL_80') {
+      await assertThermalContentVisible(printWin.webContents);
       const contentHeightPx: number = await printWin.webContents.executeJavaScript(
         MEASURE_THERMAL_CONTENT_HEIGHT_JS,
         true,
@@ -681,6 +944,25 @@ async function printSingleHtmlDocument(params: {
         paperWidthMm,
         options?.thermalBottomFeedMm ?? 3,
       );
+
+      if (canPrintThermalViaSumatra()) {
+        const paperUsed = await printThermalViaSumatra({
+          webContents: printWin.webContents,
+          printerName,
+          contentWidthMm: thermalPageSize.width / MICRONS_PER_MM,
+          contentHeightMm: thermalPageSize.height / MICRONS_PER_MM,
+          copies,
+        });
+        return {
+          success: true,
+          format,
+          printerUsed: printerName,
+          selectionSource,
+          engine: 'sumatrapdf',
+          paperUsed,
+          durationMs: Date.now() - startedAt,
+        };
+      }
 
       // Sur macOS, webContents.print() retombe sur la taille PPD par défaut (ex. 72×210 mm)
       // et ancre un PDF plus court en bas (origine y=0), ce qui laisse une grande bande blanche en haut.
@@ -797,7 +1079,7 @@ async function printSingleHtmlDocument(params: {
       selectionSource,
       engine: 'electron-html',
       durationMs: Date.now() - startedAt,
-      errorCode: 'PRINT_FAILED',
+      errorCode: err instanceof EmptyTicketError ? 'INVALID_PAYLOAD' : 'PRINT_FAILED',
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   } finally {
@@ -835,6 +1117,18 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
     };
   }
 
+  // Contrôle de toutes les souches AVANT d'imprimer : jamais de ticket à moitié sorti.
+  if (format === 'THERMAL_80' && pages.some(isThermalHtmlEmpty)) {
+    return {
+      success: false,
+      format,
+      printerUsed: printerName,
+      selectionSource,
+      errorCode: 'INVALID_PAYLOAD',
+      errorMessage: EMPTY_TICKET_MESSAGE,
+    };
+  }
+
   if (process.platform === 'darwin' && format === 'THERMAL_80') {
     return await printDarwinThermalBatch({
       pages,
@@ -845,6 +1139,7 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
   }
 
   let lastEngine: PrintResult['engine'] = 'electron-html';
+  let paperUsed: string | undefined;
   for (let i = 0; i < pages.length; i++) {
     const res = await printSingleHtmlDocument({
       format,
@@ -859,6 +1154,7 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
         durationMs: Date.now() - startedAt,
       };
     }
+    paperUsed = res.paperUsed ?? paperUsed;
     if (res.engine) {
       lastEngine = res.engine;
     }
@@ -870,6 +1166,7 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
     printerUsed: printerName,
     selectionSource,
     engine: lastEngine,
+    paperUsed,
     durationMs: Date.now() - startedAt,
   };
 }

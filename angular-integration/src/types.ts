@@ -167,6 +167,7 @@ export interface PrintResult {
         | 'sumatrapdf'
         | 'cups-lp'
         | 'electron-pdf-fallback'
+        | 'windows-gdi'
         | 'browser-fallback';
     durationMs?: number;
     errorCode?: PrintErrorCode;

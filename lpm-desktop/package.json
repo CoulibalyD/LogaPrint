@@ -1,6 +1,6 @@
 {
   "name": "logaprint-desktop",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "LogaPrint — Agent local d'arrière-plan (Chrome/Edge) et lanceur bureau d'impression silencieuse multi-formats (Thermique 80mm, A4, Étiquettes 50x30)",
   "main": "dist/main/index.js",
   "private": true,

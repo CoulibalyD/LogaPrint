@@ -208,6 +208,7 @@ function logPrintOutcome(kind: string, result: PrintResult): void {
     printer: result.printerUsed,
     source: result.selectionSource,
     engine: result.engine,
+    paper: result.paperUsed,
     durationMs: result.durationMs,
     errorCode: result.errorCode,
   };

@@ -4,10 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { resolveWorkstationStorageDir, WorkstationConfigStore } from '../src/main/config-store';
-import { splitThermalHtmlIntoPages } from '../src/main/html-printer';
+import { isThermalHtmlEmpty, printHtmlSilently, splitThermalHtmlIntoPages } from '../src/main/html-printer';
 import { AppLogger } from '../src/main/logger';
 import { buildSumatraPrintSettings, isPdfNativelyLandscape } from '../src/main/pdf-printer';
 import { PerPrinterPrintQueue } from '../src/main/print-queue';
+import {
+  buildWindowsThermalPrintSettings,
+  parseWindowsPaperForms,
+  planWindowsThermalPage,
+} from '../src/main/windows-thermal-printer';
 import {
   clearWindowsProbeCache,
   computePrinterListSignature,
@@ -199,4 +204,55 @@ test('resolveWorkstationStorageDir utilise PROGRAMDATA sous Windows et migre une
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('isThermalHtmlEmpty distingue une enveloppe vide d’un vrai ticket', () => {
+  const wrap = (body: string) =>
+    `<html><head><title>N° 12</title><style>body{color:#000}</style></head><body>${body}</body></html>`;
+  assert.equal(isThermalHtmlEmpty(wrap('')), true);
+  assert.equal(isThermalHtmlEmpty(wrap('<div><span>&nbsp;</span></div><!-- ticket -->')), true);
+  assert.equal(isThermalHtmlEmpty(wrap('<div>NET A PAYER 500</div>')), false);
+  assert.equal(isThermalHtmlEmpty(wrap('<img src="data:image/png;base64,AA">')), false);
+});
+
+test('printHtmlSilently refuse tout le lot si une souche est vide', async () => {
+  const result = await printHtmlSilently({
+    format: 'THERMAL_80',
+    html: '',
+    htmlPages: ['<body>Souche client</body>', '<body><div></div></body>'],
+    printerName: 'IMPRIMANTE_INEXISTANTE',
+    selectionSource: 'manual',
+  });
+  assert.equal(result.success, false);
+  assert.equal(result.errorCode, 'INVALID_PAYLOAD');
+  assert.match(result.errorMessage ?? '', /vide/);
+});
+
+test('planWindowsThermalPage prend un format du pilote et réserve le sur-mesure au dernier recours', () => {
+  const forms = parseWindowsPaperForms(
+    JSON.stringify([
+      { kind: 9, name: 'A4', widthMm: 210, heightMm: 297 },
+      { kind: 258, name: '80 x 3276 mm', widthMm: 80, heightMm: 3276 },
+      { kind: 256, name: '80 x 210 mm', widthMm: 80, heightMm: 210 },
+      { kind: 257, name: '58 x 297 mm', widthMm: 58, heightMm: 297 },
+      { kind: 0, name: 'invalide', widthMm: 80, heightMm: 250 },
+    ]),
+  );
+  assert.equal(forms.length, 4);
+
+  const short = planWindowsThermalPage(forms, 71, 90);
+  assert.equal(short.form?.kind, 256);
+  assert.equal(short.widthMm, 80);
+  assert.equal(
+    buildWindowsThermalPrintSettings(short, 2),
+    'shrink,disable-auto-rotation,paperkind=256,2x',
+  );
+  // Ticket long : ni coupé à 210 mm, ni envoyé sur le rouleau 58 mm
+  assert.equal(planWindowsThermalPage(forms, 71, 240).form?.kind, 258);
+
+  const custom = planWindowsThermalPage([], 71, 40);
+  assert.equal(custom.form, undefined);
+  assert.ok(custom.heightMm > custom.widthMm);
+  assert.equal(buildWindowsThermalPrintSettings(custom), 'shrink,disable-auto-rotation');
+  assert.deepEqual(parseWindowsPaperForms('erreur PowerShell'), []);
 });

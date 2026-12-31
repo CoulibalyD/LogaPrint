@@ -151,7 +151,10 @@ export interface PrintResult {
     | 'sumatrapdf'
     | 'cups-lp'
     | 'electron-pdf-fallback'
+    | 'windows-gdi'
     | 'browser-fallback';
+  /** Format papier réellement demandé au pilote (tickets Windows), pour le diagnostic */
+  paperUsed?: string;
   durationMs?: number;
   errorCode?: PrintErrorCode;
   errorMessage?: string;
