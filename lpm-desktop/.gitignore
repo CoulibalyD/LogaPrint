@@ -3,4 +3,5 @@ dist/
 dist-test/
 release/
 resources/bin/SumatraPDF*.zip
+resources/bin/SumatraPDF*.exe
 *.log
