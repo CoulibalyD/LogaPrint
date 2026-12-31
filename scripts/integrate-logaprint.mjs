@@ -267,7 +267,13 @@ function buildCopyPlan(sourceRoot, targetDir, info, customDest) {
       : path.join(targetDir, 'lib', 'printing');
 
   const coreSrc = path.join(sourceRoot, 'angular-integration', 'src');
-  const coreFiles = ['types.ts', 'browser-fallback.ts', 'printer-service.ts', 'dom-snapshot.ts'];
+  const coreFiles = [
+    'types.ts',
+    'browser-fallback.ts',
+    'printer-service.ts',
+    'dom-snapshot.ts',
+    'window-print-interceptor.ts',
+  ];
   for (const name of coreFiles) {
     plan.push({
       from: path.join(coreSrc, name),
@@ -280,6 +286,7 @@ function buildCopyPlan(sourceRoot, targetDir, info, customDest) {
       "export * from './browser-fallback';",
       "export * from './printer-service';",
       "export * from './dom-snapshot';",
+      "export * from './window-print-interceptor';",
       '',
     ].join('\n'),
     to: path.join(destRoot, 'index.ts'),
@@ -389,7 +396,12 @@ function printNextSteps(targetDir, info, installedRoot, auditHits, dryRun) {
   if (info.framework === 'nextjs') {
     console.log(`  1. Ajoutez <PrinterStatusBadge /> dans votre barre de navigation ('use client') :`);
     console.log(`       import { PrinterStatusBadge } from '@/components/printing/PrinterStatusBadge';`);
-    console.log(`  2. Remplacez window.print() par printerService ou useLpmPrint() :`);
+    console.log(`  2. Option zéro-suppression (si vos écrans utilisent déjà window.print()) :`);
+    console.log(`       import { installWindowPrintInterceptor } from '@/lib/printing';`);
+    console.log(`       // Dans un Client Component racine (useEffect) :`);
+    console.log(`       const handle = installWindowPrintInterceptor({ defaultFormat: 'A4' });`);
+    console.log(`       return () => handle.uninstall();`);
+    console.log(`  3. Appels multi-formats explicites (tickets 80 mm, PDF, étiquettes) :`);
     console.log(`       import { printerService } from '@/lib/printing';`);
     console.log(`       await printerService.printReceiptHtml(html);       // Thermique 80 mm`);
     console.log(`       await printerService.printA4Html(html);            // A4 HTML`);
@@ -402,14 +414,18 @@ function printNextSteps(targetDir, info, installedRoot, auditHits, dryRun) {
       console.log(`     ⚠ Note : @angular/material n'est pas détecté. Utilisez le cœur pur TypeScript (printer-service.ts) ou installez @angular/material.`);
     }
     console.log(`  2. Ajoutez <lpm-printer-status-badge></lpm-printer-status-badge> dans votre toolbar.`);
-    console.log(`  3. Injectez LpmPrinterService et remplacez window.print() / window.open(pdfUrl) :`);
+    console.log(`  3. Option zéro-suppression (dans AppComponent) pour intercepter tous les window.print() :`);
+    console.log(`       this.lpmPrinter.installWindowPrintInterceptor({ defaultFormat: 'A4' });`);
+    console.log(`  4. Ou appels explicites via LpmPrinterService :`);
     console.log(`       await this.lpmPrinter.printCurrentPage('A4');`);
     console.log(`       await this.lpmPrinter.printReceiptHtml(ticketHtml);`);
     console.log(`       await this.lpmPrinter.printPdfFromUrl(pdfUrl, 'A4');`);
   } else {
-    console.log(`  1. Importez printerService et captureCurrentDocumentHtml depuis ${relRoot} :`);
+    console.log(`  1. Option zéro-suppression (au démarrage de l'app) :`);
+    console.log(`       import { installWindowPrintInterceptor } from './${relRoot}';`);
+    console.log(`       installWindowPrintInterceptor({ defaultFormat: 'A4' });`);
+    console.log(`  2. Ou appels explicites multi-formats :`);
     console.log(`       import { printerService, captureCurrentDocumentHtml } from './${relRoot}';`);
-    console.log(`  2. Remplacez window.print() :`);
     console.log(`       await printerService.printA4Html(captureCurrentDocumentHtml());`);
     console.log(`       await printerService.printReceiptHtml(ticketHtml);`);
     console.log(`       await printerService.printA4Pdf(pdfBlob);`);

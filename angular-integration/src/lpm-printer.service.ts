@@ -5,6 +5,12 @@ import { BehaviorSubject, Observable } from 'rxjs';
 import { captureCurrentDocumentHtml, captureElementHtml } from './dom-snapshot';
 import { isDesktopPrintAvailable, printerService } from './printer-service';
 import {
+    installWindowPrintInterceptor,
+    invokeNativeWindowPrint,
+    WindowPrintInterceptorHandle,
+    WindowPrintInterceptorOptions
+} from './window-print-interceptor';
+import {
     PdfInput,
     PrintFormat,
     PrintHtmlOptions,
@@ -310,10 +316,39 @@ export class LpmPrinterService {
         }, notifyOnError);
     }
 
+    /**
+     * Installe l'intercepteur global `window.print()` avec notifications d'erreur MatSnackBar.
+     * Pratique sur un projet Angular existant pour rendre tous les `window.print()` silencieux
+     * sans modifier chaque composant.
+     */
+    installWindowPrintInterceptor(
+        options: WindowPrintInterceptorOptions = {}
+    ): WindowPrintInterceptorHandle {
+        return installWindowPrintInterceptor({
+            ...options,
+            onPrintError: (result) => {
+                const message = result.errorMessage || 'Échec de l\'impression.';
+                this.runInZone(() => {
+                    this.errorSubject.next(message);
+                    if (this.snackBar) {
+                        this.snackBar.open(message, 'FERMER', {
+                            duration: 5000,
+                            horizontalPosition: 'center',
+                            verticalPosition: 'top'
+                        });
+                    }
+                });
+                if (options.onPrintError) {
+                    options.onPrintError(result);
+                }
+            }
+        });
+    }
+
     private triggerNativeWindowPrint(format: PrintFormat): PrintResult {
         const startedAt = Date.now();
         try {
-            window.print();
+            invokeNativeWindowPrint();
             return {
                 success: true,
                 format,

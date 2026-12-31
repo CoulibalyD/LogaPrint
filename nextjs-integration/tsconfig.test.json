@@ -14,6 +14,8 @@
     "src/lib/printing/types.ts",
     "src/lib/printing/browser-fallback.ts",
     "src/lib/printing/printer-service.ts",
+    "src/lib/printing/dom-snapshot.ts",
+    "src/lib/printing/window-print-interceptor.ts",
     "test/**/*.ts"
   ]
 }

@@ -37,6 +37,30 @@ node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet --framework=angular
 node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet --framework=ts --force
 ```
 
+### Mode zéro-suppression (`installWindowPrintInterceptor`)
+
+Si votre projet existant appelle déjà `window.print()` à de nombreux endroits, vous pouvez les rendre silencieux immédiatement sans les réécrire :
+
+```ts
+import { installWindowPrintInterceptor } from '@/lib/printing'; // ou './core/printing'
+
+// Une seule fois au démarrage (AppComponent en Angular ou Client Provider en Next.js)
+const handle = installWindowPrintInterceptor({
+  defaultFormat: 'A4',
+  // Optionnel : choisir dynamiquement selon la route (retourner null pour le natif)
+  resolveTarget: () =>
+    window.location.pathname.includes('/ticket') ? 'THERMAL_80' : undefined,
+});
+```
+
+Vous pouvez aussi piloter le format directement depuis le HTML sans toucher au JS :
+
+```html
+<div data-logaprint-format="THERMAL_80" data-logaprint-width-mm="80">
+  <!-- Contenu du ticket -->
+</div>
+```
+
 ## Démarrage rapide (développement)
 
 ```bash
