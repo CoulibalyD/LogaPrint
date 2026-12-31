@@ -1,0 +1,17 @@
+{
+  "name": "lpm-nextjs-printing",
+  "version": "1.0.0",
+  "description": "Module d'intégration d'impression silencieuse multi-formats pour Loga Pharma (Next.js)",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test dist-test/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,17 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Node & build outputs
+node_modules/
+dist/
+dist-test/
+release/
+*.log
+
+# Downloaded binaries
+resources/bin/SumatraPDF*.zip
+resources/bin/SumatraPDF*.exe

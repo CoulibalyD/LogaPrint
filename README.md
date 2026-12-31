@@ -1,0 +1,79 @@
+# LogaPrint — Solution d'impression silencieuse multi-formats
+
+**LogaPrint** supprime la fenêtre `window.print()` du navigateur et route automatiquement chaque impression vers la bonne imprimante USB locale sur les postes Windows (sans aucune modification backend Spring Boot, sans CORS/PNA en HTTP LAN, et avec repli transparent sur `window.print()` hors Electron).
+
+## Formats supportés
+
+| Format | Code | Usages typiques | Moteur |
+|---|---|---|---|
+| **Thermique 80 mm / 58 mm** | `THERMAL_80` | Tickets de caisse, bons, reçus thermiques | Chromium natif (hauteur dynamique en microns) |
+| **Documents A4** | `A4` | Factures, bordereaux, reçus A4, états, balances, planches étiquettes A4 (4×10) | Chromium natif (HTML) / SumatraPDF 1:1 (PDF Windows) / `lp` (macOS/Linux) |
+| **Étiqueteuse rouleau** | `LABEL_ROLL` | Étiquettes produits 50×30 mm (code-barres / QR) | SumatraPDF 1:1 (`noscale`) / `lp` / Chromium |
+
+## Structure du dépôt
+
+```text
+.
+├── lpm-desktop/                  # Lanceur bureau Electron + TypeScript (Windows / macOS / Linux)
+├── nextjs-integration/           # Module client Next.js / React (+ cœur pur TypeScript)
+├── angular-integration/          # Module client Angular + Material (service + badge + modale)
+├── INTEGRATION.md                # Guide d'intégration Next.js et packaging Windows (.exe)
+└── impression-imprimante-par-format.md  # Étude d'architecture et comparaison des options
+```
+
+## Démarrage rapide (développement)
+
+```bash
+cd lpm-desktop
+npm install
+LPM_SERVER_URL=http://localhost:4200 npm run dev
+# ou http://localhost:3000 pour Next.js (ou sans variable pour saisir l'URL dans l'UI)
+```
+
+Raccourci intégré à tout moment : **`Ctrl+Shift+S`** (Windows/Linux) ou **`Cmd+Shift+S`** (macOS) pour ouvrir l'écran de configuration serveur LAN & imprimantes du poste physique.
+
+## Tests
+
+```bash
+# Lanceur bureau Electron
+cd lpm-desktop && npm test
+
+# Module client Next.js / TypeScript pur
+cd nextjs-integration && npm test
+```
+
+## Packaging installeur Windows (`.exe`)
+
+Sur une machine Windows :
+
+```bash
+cd lpm-desktop
+npm install
+npm run setup:sumatra   # Télécharge SumatraPDF.exe dans resources/bin/
+npm test
+npm run dist:win        # Génère release/Loga-Pharma-Setup-1.0.0.exe
+```
+
+Pour pré-configurer l'adresse du serveur LAN sans saisie sur chaque poste, déposez un fichier `default-config.json` à côté de l'exécutable :
+
+```json
+{
+  "serverUrl": "http://192.168.1.50"
+}
+```
+
+## Contrat JS exposé (`window.lpmPrinter`)
+
+```ts
+window.lpmPrinter = {
+  isDesktopApp: true,
+  version: '1.0.0',
+  getState(options?: { forceRefresh?: boolean }): Promise<WorkstationPrinterState>,
+  setOverride(format: 'THERMAL_80' | 'A4' | 'LABEL_ROLL', printerName: string | null): Promise<WorkstationPrinterState>,
+  resetOverrides(): Promise<WorkstationPrinterState>,
+  printHtml({ format, html, options }): Promise<PrintResult>,
+  printPdf({ format, pdfBase64, options }): Promise<PrintResult>,
+  printTestPage(format, printerNameOverride?): Promise<PrintResult>,
+  openServerSetup(): Promise<void>,
+};
+```

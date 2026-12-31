@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loga Pharma — Configuration du poste</title>
+  <style>
+    :root {
+      --primary: #0f766e;
+      --primary-hover: #0d635c;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #cbd5e1;
+      --ok-bg: #ecfdf5;
+      --ok-text: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      display: grid;
+      gap: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 22px 24px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; color: var(--primary); }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    p.sub { margin: 0; color: var(--muted); font-size: 13.5px; }
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      margin-top: 12px;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert.ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid #a7f3d0; }
+    .alert.warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid #fde68a; }
+    .alert.err { background: var(--err-bg); color: var(--err-text); border: 1px solid #fecaca; }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    input[type="text"], select {
+      flex: 1;
+      min-width: 240px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      background: #fff;
+    }
+    button {
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary { background: var(--primary); color: #fff; }
+    button.primary:hover { background: var(--primary-hover); }
+    button.secondary { background: #fff; color: var(--text); border-color: var(--border); }
+    button.secondary:hover { background: #f8fafc; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .format-grid {
+      display: grid;
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .format-item {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px;
+      background: #f8fafc;
+    }
+    .format-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .badge.auto { background: #dcfce7; color: #166534; }
+    .badge.manual { background: #dbeafe; color: #1e40af; }
+    .badge.none { background: #fee2e2; color: #991b1b; }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Loga Pharma — Configuration du poste</h1>
+      <p class="sub" id="workstationMeta">Chargement des informations du poste…</p>
+      <div id="bannerAlert" class="alert"></div>
+    </div>
+
+    <div class="card">
+      <h2>1. Adresse du serveur Loga Pharma (LAN)</h2>
+      <p class="sub">Exemple : <code>http://192.168.1.50:3000</code> ou <code>http://serveur-lpm</code></p>
+      <div class="row">
+        <input id="serverUrlInput" type="text" placeholder="http://192.168.1.50:3000" />
+        <button class="secondary" id="btnTestServer">Tester la connexion</button>
+        <button class="primary" id="btnSaveLaunch">Enregistrer et ouvrir LPM</button>
+      </div>
+      <div id="serverAlert" class="alert"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div>
+          <h2 style="margin-bottom:4px;">2. Imprimantes de ce poste physique</h2>
+          <p class="sub">Réglages stockés sur cet ordinateur (indépendants du vendeur connecté).</p>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="secondary" id="btnRefreshPrinters">Rafraîchir</button>
+          <button class="secondary" id="btnResetPrinters">Tout remettre en Auto</button>
+        </div>
+      </div>
+
+      <div id="pdfEngineAlert" class="alert"></div>
+      <div id="printerAlert" class="alert"></div>
+      <div id="formatsContainer" class="format-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const FORMAT_META = [
+      { key: 'THERMAL_80', label: 'Tickets thermiques (80 mm)', desc: 'Ventes, reçus, promesses, Tickets X/Z' },
+      { key: 'A4', label: 'Documents A4', desc: 'Factures, commandes, inventaires, planches étiquettes A4 4×10' },
+      { key: 'LABEL_ROLL', label: 'Étiqueteuse (50×30 mm)', desc: 'Rouleau d’étiquettes produits code-barres / QR' },
+    ];
+
+    function showAlert(el, type, text) {
+      el.className = 'alert show ' + type;
+      el.textContent = text;
+    }
+
+    function hideAlert(el) {
+      el.className = 'alert';
+      el.textContent = '';
+    }
+
+    function sourceBadge(source) {
+      if (source === 'manual') return '<span class="badge manual">Forcée manuellement</span>';
+      if (source === 'auto') return '<span class="badge auto">Détectée automatiquement</span>';
+      if (source === 'default_fallback') return '<span class="badge auto">Imprimante OS par défaut</span>';
+      return '<span class="badge none">Aucune détectée</span>';
+    }
+
+    function renderPrinters(state) {
+      const pdfAlert = document.getElementById('pdfEngineAlert');
+      if (!state.pdfEngineReady) {
+        showAlert(
+          pdfAlert,
+          'warn',
+          'Moteur PDF SumatraPDF absent sur ce poste (mode secours Chromium actif). Lancez "npm run setup:sumatra" avant le build Windows pour des impressions PDF 100 % fiables.'
+        );
+      } else {
+        hideAlert(pdfAlert);
+      }
+
+      const container = document.getElementById('formatsContainer');
+      container.innerHTML = '';
+
+      for (const fmt of FORMAT_META) {
+        const res = state.resolved[fmt.key];
+        const manualVal = state.overrides[fmt.key] || '';
+
+        const item = document.createElement('div');
+        item.className = 'format-item';
+
+        const optionsHtml = [
+          `<option value="">— Détection automatique (${res.source !== 'manual' && res.printer ? res.printer.displayName : 'Auto'}) —</option>`,
+          ...state.printers.map((p) => {
+            const tags = [];
+            if (p.detectedCategory !== 'UNKNOWN') tags.push(p.detectedCategory);
+            if (p.paperSizeMm) tags.push(`${p.paperSizeMm.widthMm}×${p.paperSizeMm.heightMm}mm`);
+            if (p.isVirtual) tags.push('Virtuelle');
+            if (p.isOffline) tags.push('Hors-ligne');
+            const suffix = tags.length ? ` [${tags.join(' · ')}]` : '';
+            const selected = manualVal === p.name ? 'selected' : '';
+            return `<option value="${p.name.replace(/"/g, '&quot;')}" ${selected}>${p.displayName}${suffix}</option>`;
+          }),
+        ].join('');
+
+        item.innerHTML = `
+          <div class="format-header">
+            <div>
+              <strong>${fmt.label}</strong>
+              <div class="meta" style="margin-top:2px;">${fmt.desc}</div>
+            </div>
+            ${sourceBadge(res.source)}
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <select data-format="${fmt.key}">${optionsHtml}</select>
+            <button class="secondary" data-test="${fmt.key}" ${!res.printerName ? 'disabled' : ''}>Imprimer un test</button>
+          </div>
+          ${res.warning ? `<div class="meta" style="color:#92400e;">⚠ ${res.warning}</div>` : ''}
+          ${res.printer && res.printer.detectionReasons.length ? `<div class="meta">Diagnostic : ${res.printer.detectionReasons.join(' · ')}</div>` : ''}
+        `;
+        container.appendChild(item);
+      }
+
+      container.querySelectorAll('select[data-format]').forEach((sel) => {
+        sel.addEventListener('change', async (e) => {
+          const target = e.target;
+          const fmt = target.getAttribute('data-format');
+          const val = target.value || null;
+          const nextState = await window.lpmPrinter.setOverride(fmt, val);
+          renderPrinters(nextState);
+        });
+      });
+
+      container.querySelectorAll('button[data-test]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          const fmt = e.target.getAttribute('data-test');
+          const pAlert = document.getElementById('printerAlert');
+          btn.disabled = true;
+          try {
+            const result = await window.lpmPrinter.printTestPage(fmt);
+            if (result.success) {
+              showAlert(pAlert, 'ok', `Page de test ${fmt} envoyée sur « ${result.printerUsed} » (${result.durationMs} ms).`);
+            } else {
+              showAlert(pAlert, 'err', result.errorMessage || 'Échec du test d’impression.');
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    async function init() {
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get('reason');
+      const banner = document.getElementById('bannerAlert');
+      if (reason === 'unreachable') {
+        showAlert(banner, 'err', 'Le serveur Loga Pharma est actuellement injoignable. Vérifiez le réseau local ou l’adresse IP ci-dessous.');
+      } else if (reason === 'first_run') {
+        showAlert(banner, 'warn', 'Premier démarrage sur ce poste : renseignez l’adresse IP du serveur Loga Pharma.');
+      }
+
+      const cfg = await window.lpmSetup.getServerConfig();
+      document.getElementById('workstationMeta').textContent =
+        `Poste physique : ${cfg.workstationName} · Lanceur v${cfg.appVersion}`;
+      document.getElementById('serverUrlInput').value = cfg.serverUrl || '';
+
+      const printerState = await window.lpmPrinter.getState({ forceRefresh: true });
+      renderPrinters(printerState);
+
+      const serverAlert = document.getElementById('serverAlert');
+
+      document.getElementById('btnTestServer').addEventListener('click', async () => {
+        const val = document.getElementById('serverUrlInput').value;
+        showAlert(serverAlert, 'warn', 'Test de connexion en cours…');
+        const res = await window.lpmSetup.testServerUrl(val);
+        if (res.ok) {
+          showAlert(serverAlert, 'ok', `Serveur joignable (${res.normalizedUrl} · HTTP ${res.statusCode}).`);
+        } else {
+          showAlert(serverAlert, 'err', res.error || 'Serveur injoignable.');
+        }
+      });
+
+      document.getElementById('btnSaveLaunch').addEventListener('click', async () => {
+        const val = document.getElementById('serverUrlInput').value;
+        const res = await window.lpmSetup.saveServerUrlAndLaunch(val);
+        if (!res.ok) {
+          showAlert(serverAlert, 'err', res.error || 'Adresse invalide.');
+        }
+      });
+
+      document.getElementById('btnRefreshPrinters').addEventListener('click', async () => {
+        const state = await window.lpmPrinter.getState({ forceRefresh: true });
+        renderPrinters(state);
+      });
+
+      document.getElementById('btnResetPrinters').addEventListener('click', async () => {
+        const state = await window.lpmPrinter.resetOverrides();
+        renderPrinters(state);
+      });
+    }
+
+    init().catch((err) => {
+      showAlert(document.getElementById('bannerAlert'), 'err', String(err));
+    });
+  </script>
+</body>
+</html>

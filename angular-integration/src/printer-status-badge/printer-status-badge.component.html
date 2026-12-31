@@ -1,0 +1,9 @@
+<button
+    type="button"
+    class="lpm-status-pill"
+    (click)="openSettings()"
+    [matTooltip]="tooltipText">
+    <span class="lpm-status-dot" [ngClass]="dotClass"></span>
+    <mat-icon class="lpm-status-icon">print</mat-icon>
+    <span class="lpm-status-label" fxHide fxShow.gt-xs>{{ label }}</span>
+</button>

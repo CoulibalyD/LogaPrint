@@ -1,0 +1,106 @@
+<div class="lpm-dialog">
+    <div class="lpm-dialog-header">
+        <div>
+            <h2 class="lpm-dialog-title">Imprimantes de ce poste physique</h2>
+            <p class="lpm-dialog-subtitle" *ngIf="isDesktop && state">
+                Poste : <strong>{{ state.workstationName }}</strong> · Lanceur bureau v{{ state.appVersion }} (impression directe active)
+            </p>
+            <p class="lpm-dialog-subtitle" *ngIf="!isDesktop">
+                Mode navigateur standard (repli window.print)
+            </p>
+        </div>
+        <button mat-icon-button type="button" (click)="close()" aria-label="Fermer">
+            <mat-icon>close</mat-icon>
+        </button>
+    </div>
+
+    <div class="lpm-dialog-body">
+        <div *ngIf="!isDesktop" class="lpm-alert lpm-alert-warn">
+            <strong>Impression directe silencieuse non active dans ce navigateur.</strong>
+            <p>
+                Ouvrez l'application depuis le lanceur bureau Electron sur ce poste Windows pour détecter
+                automatiquement les imprimantes USB et supprimer la fenêtre d'impression du navigateur.
+            </p>
+        </div>
+
+        <ng-container *ngIf="isDesktop">
+            <div class="lpm-toolbar">
+                <span class="lpm-hint">
+                    Ces réglages sont liés à cet ordinateur (pas au compte utilisateur connecté).
+                </span>
+                <div class="lpm-toolbar-actions">
+                    <button mat-stroked-button type="button" [disabled]="isLoading" (click)="refresh()">
+                        <mat-icon class="lpm-btn-icon">refresh</mat-icon>
+                        {{ isLoading ? 'Actualisation…' : 'Rafraîchir USB' }}
+                    </button>
+                    <button mat-stroked-button type="button" [disabled]="isLoading" (click)="resetOverrides()">
+                        Remettre en Auto
+                    </button>
+                    <button mat-stroked-button type="button" (click)="openServerSetup()">
+                        Serveur LAN…
+                    </button>
+                </div>
+            </div>
+
+            <div *ngIf="state && !state.pdfEngineReady" class="lpm-alert lpm-alert-warn">
+                Moteur SumatraPDF absent sur ce poste : les impressions PDF utilisent le mode de secours Chromium.
+            </div>
+
+            <div *ngIf="error" class="lpm-alert lpm-alert-err">
+                {{ error }}
+            </div>
+
+            <div *ngIf="feedback"
+                 class="lpm-alert"
+                 [ngClass]="feedback.type === 'ok' ? 'lpm-alert-ok' : 'lpm-alert-err'">
+                {{ feedback.text }}
+            </div>
+
+            <div class="lpm-format-list" *ngIf="state">
+                <div class="lpm-format-card" *ngFor="let row of formatRows">
+                    <ng-container *ngIf="getResolution(row.format) as res">
+                        <div class="lpm-format-top">
+                            <div>
+                                <div class="lpm-format-title">{{ row.title }}</div>
+                                <div class="lpm-format-sub">{{ row.subtitle }}</div>
+                            </div>
+                            <span class="lpm-badge" [ngClass]="getSourceBadge(res.source).cssClass">
+                                {{ getSourceBadge(res.source).text }}
+                            </span>
+                        </div>
+
+                        <div class="lpm-format-controls">
+                            <select class="lpm-select"
+                                    [ngModel]="getManualValue(row.format)"
+                                    (ngModelChange)="onOverrideChange(row.format, $event)">
+                                <option value="">{{ getAutoOptionLabel(row.format) }}</option>
+                                <option *ngFor="let p of state.printers" [value]="p.name">
+                                    {{ formatPrinterOption(p) }}
+                                </option>
+                            </select>
+
+                            <button mat-flat-button
+                                    color="primary"
+                                    type="button"
+                                    [disabled]="!res.printerName || testingFormat !== null"
+                                    (click)="onTestPrint(row.format)">
+                                {{ testingFormat === row.format ? 'Impression…' : 'Tester' }}
+                            </button>
+                        </div>
+
+                        <div class="lpm-warning" *ngIf="res.warning">
+                            ⚠ {{ res.warning }}
+                        </div>
+                        <div class="lpm-reasons" *ngIf="res.printer && res.printer.detectionReasons.length > 0">
+                            {{ res.printer.detectionReasons.join(' · ') }}
+                        </div>
+                    </ng-container>
+                </div>
+            </div>
+        </ng-container>
+    </div>
+
+    <div class="lpm-dialog-footer">
+        <button mat-stroked-button type="button" (click)="close()">Fermer</button>
+    </div>
+</div>

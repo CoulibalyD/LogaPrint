@@ -1,0 +1,50 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  LpmPrinterBridge,
+  LpmSetupBridge,
+  PrintFormat,
+  PrintHtmlRequest,
+  PrintPdfRequest,
+} from '../shared/types';
+
+// Constantes inlinées volontairement : dans Electron avec sandbox: true,
+// le script preload ne doit faire aucun require() de fichier local relatif.
+const CHANNELS = {
+  PRINTER_GET_STATE: 'lpm:printer:get-state',
+  PRINTER_SET_OVERRIDE: 'lpm:printer:set-override',
+  PRINTER_RESET_OVERRIDES: 'lpm:printer:reset-overrides',
+  PRINTER_PRINT_HTML: 'lpm:printer:print-html',
+  PRINTER_PRINT_PDF: 'lpm:printer:print-pdf',
+  PRINTER_PRINT_TEST: 'lpm:printer:print-test',
+  PRINTER_OPEN_SETUP: 'lpm:printer:open-setup',
+  SETUP_GET_CONFIG: 'lpm:setup:get-config',
+  SETUP_TEST_URL: 'lpm:setup:test-url',
+  SETUP_SAVE_AND_LAUNCH: 'lpm:setup:save-and-launch',
+} as const;
+
+const printerBridge: LpmPrinterBridge = {
+  isDesktopApp: true,
+  version: '1.0.0',
+  getState: (options) => ipcRenderer.invoke(CHANNELS.PRINTER_GET_STATE, options),
+  setOverride: (format: PrintFormat, printerName: string | null) =>
+    ipcRenderer.invoke(CHANNELS.PRINTER_SET_OVERRIDE, format, printerName),
+  resetOverrides: () => ipcRenderer.invoke(CHANNELS.PRINTER_RESET_OVERRIDES),
+  printHtml: (request: PrintHtmlRequest) => ipcRenderer.invoke(CHANNELS.PRINTER_PRINT_HTML, request),
+  printPdf: (request: PrintPdfRequest) => ipcRenderer.invoke(CHANNELS.PRINTER_PRINT_PDF, request),
+  printTestPage: (format: PrintFormat, printerNameOverride?: string) =>
+    ipcRenderer.invoke(CHANNELS.PRINTER_PRINT_TEST, format, printerNameOverride),
+  openServerSetup: () => ipcRenderer.invoke(CHANNELS.PRINTER_OPEN_SETUP),
+};
+
+contextBridge.exposeInMainWorld('lpmPrinter', printerBridge);
+
+// Exposé uniquement pour la page interne setup.html (vérifié aussi côté main process)
+if (window.location.protocol === 'file:') {
+  const setupBridge: LpmSetupBridge = {
+    getServerConfig: () => ipcRenderer.invoke(CHANNELS.SETUP_GET_CONFIG),
+    testServerUrl: (rawUrl: string) => ipcRenderer.invoke(CHANNELS.SETUP_TEST_URL, rawUrl),
+    saveServerUrlAndLaunch: (rawUrl: string) =>
+      ipcRenderer.invoke(CHANNELS.SETUP_SAVE_AND_LAUNCH, rawUrl),
+  };
+  contextBridge.exposeInMainWorld('lpmSetup', setupBridge);
+}
