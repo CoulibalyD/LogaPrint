@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, WebContents } from 'electron';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,6 +43,135 @@ export interface SilentHtmlPrintParams {
   printerName: string;
   selectionSource: PrinterSelectionSource;
   options?: PrintHtmlOptions;
+}
+
+export interface SilentCurrentPagePrintParams {
+  webContents: WebContents;
+  format: PrintFormat;
+  printerName: string;
+  selectionSource: PrinterSelectionSource;
+  options?: PrintHtmlOptions;
+}
+
+/**
+ * Imprime silencieusement le WebContents courant (sans fichier temporaire file://).
+ * Évite tout blocage CORS sur les polices locales (@font-face) et garantit un rendu
+ * strictement identique à `window.print()` avec toutes les règles `@media print`.
+ */
+export async function printCurrentWebContentsSilently(
+  params: SilentCurrentPagePrintParams,
+): Promise<PrintResult> {
+  const startedAt = Date.now();
+  const { webContents, format, printerName, selectionSource, options } = params;
+
+  if (!webContents || webContents.isDestroyed()) {
+    return {
+      success: false,
+      format,
+      printerUsed: printerName,
+      selectionSource,
+      engine: 'electron-current-page',
+      errorCode: 'PRINT_FAILED',
+      errorMessage: 'Fenêtre source fermée avant impression.',
+    };
+  }
+
+  try {
+    const copies = Math.min(20, Math.max(1, Math.floor(options?.copies ?? 1)));
+    const printOptions: Electron.WebContentsPrintOptions = {
+      silent: true,
+      printBackground: true,
+      deviceName: printerName,
+      copies,
+      landscape: Boolean(options?.landscape),
+    };
+
+    if (format === 'THERMAL_80') {
+      const paperWidthMm = options?.paperWidthMm ?? 80;
+      const contentHeightPx: number = await webContents.executeJavaScript(
+        `
+        (() => {
+          const bodyRect = document.body ? document.body.getBoundingClientRect().height : 0;
+          const docEl = document.documentElement;
+          return Math.ceil(Math.max(
+            bodyRect,
+            document.body ? document.body.scrollHeight : 0,
+            docEl ? docEl.scrollHeight : 0
+          ));
+        })();
+        `,
+        true,
+      );
+      printOptions.margins = { marginType: 'none' };
+      printOptions.pageSize = computeThermalPageSizeMicrons(
+        contentHeightPx,
+        paperWidthMm,
+        options?.thermalBottomFeedMm ?? 8,
+      );
+    } else if (format === 'LABEL_ROLL') {
+      printOptions.margins = { marginType: 'none' };
+      printOptions.pageSize = { width: 50_000, height: 30_000 };
+    } else {
+      printOptions.margins = { marginType: 'default' };
+      printOptions.pageSize = 'A4';
+    }
+
+    const result = await new Promise<{ success: boolean; failureReason: string }>((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ success: false, failureReason: 'TIMEOUT' });
+        }
+      }, 30_000);
+
+      webContents.print(printOptions, (success, failureReason) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ success, failureReason: failureReason || '' });
+        }
+      });
+    });
+
+    const durationMs = Date.now() - startedAt;
+
+    if (!result.success) {
+      const isTimeout = result.failureReason === 'TIMEOUT';
+      return {
+        success: false,
+        format,
+        printerUsed: printerName,
+        selectionSource,
+        engine: 'electron-current-page',
+        durationMs,
+        errorCode: isTimeout ? 'TIMEOUT' : 'PRINT_FAILED',
+        errorMessage: isTimeout
+          ? `Délai d'impression dépassé sur « ${printerName} ». Vérifiez que l'imprimante est allumée.`
+          : `Échec de l'impression sur « ${printerName} » : ${result.failureReason || 'erreur inconnue'}`,
+      };
+    }
+
+    return {
+      success: true,
+      format,
+      printerUsed: printerName,
+      selectionSource,
+      engine: 'electron-current-page',
+      durationMs,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      format,
+      printerUsed: printerName,
+      selectionSource,
+      engine: 'electron-current-page',
+      durationMs: Date.now() - startedAt,
+      errorCode: 'PRINT_FAILED',
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**

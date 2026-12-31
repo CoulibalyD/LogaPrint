@@ -23,8 +23,10 @@ let cacheTimestamp = 0;
  * Utilise WMI/CIM (Win32_Printer) + .NET System.Drawing.Printing.PrinterSettings
  * pour lire le pilote, le port, le statut hors-ligne et la taille papier réelle en mm.
  */
-const WINDOWS_PROBE_SCRIPT = `
+export const WINDOWS_PROBE_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
 $wmiPrinters = Get-CimInstance -ClassName Win32_Printer
 if (-not $wmiPrinters) {
@@ -88,7 +90,7 @@ export async function probeWindowsPrinters(options?: {
         WINDOWS_PROBE_SCRIPT,
       ],
       {
-        timeout: options?.timeoutMs ?? 4500,
+        timeout: options?.timeoutMs ?? 9000,
         windowsHide: true,
         maxBuffer: 1024 * 1024,
       },
@@ -110,7 +112,7 @@ export function clearWindowsProbeCache(): void {
 
 export function parseWindowsProbeJson(stdout: string): Map<string, WindowsPrinterProbeInfo> {
   const map = new Map<string, WindowsPrinterProbeInfo>();
-  const trimmed = stdout.trim();
+  const trimmed = stdout.replace(/^\uFEFF/, '').trim();
   if (!trimmed) return map;
 
   try {

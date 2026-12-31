@@ -109,6 +109,14 @@ export interface PrintPdfRequest {
   >;
 }
 
+export interface PrintCurrentPageRequest {
+  format?: PrintFormat;
+  options?: Pick<
+    PrintHtmlOptions,
+    'paperWidthMm' | 'thermalBottomFeedMm' | 'landscape' | 'copies' | 'printerNameOverride' | 'jobName'
+  >;
+}
+
 export type PrintErrorCode =
   | 'NO_PRINTER_FOR_FORMAT'
   | 'PRINTER_NOT_FOUND'
@@ -123,7 +131,13 @@ export interface PrintResult {
   format: PrintFormat;
   printerUsed?: string;
   selectionSource?: PrinterSelectionSource;
-  engine?: 'electron-html' | 'sumatrapdf' | 'cups-lp' | 'electron-pdf-fallback' | 'browser-fallback';
+  engine?:
+    | 'electron-html'
+    | 'electron-current-page'
+    | 'sumatrapdf'
+    | 'cups-lp'
+    | 'electron-pdf-fallback'
+    | 'browser-fallback';
   durationMs?: number;
   errorCode?: PrintErrorCode;
   errorMessage?: string;
@@ -136,6 +150,7 @@ export interface LpmPrinterBridge {
   setOverride(format: PrintFormat, printerName: string | null): Promise<WorkstationPrinterState>;
   resetOverrides(): Promise<WorkstationPrinterState>;
   printHtml(request: PrintHtmlRequest): Promise<PrintResult>;
+  printCurrentPage?(request?: PrintCurrentPageRequest): Promise<PrintResult>;
   printPdf(request: PrintPdfRequest): Promise<PrintResult>;
   printTestPage(format: PrintFormat, printerNameOverride?: string): Promise<PrintResult>;
   openServerSetup(): Promise<void>;
@@ -145,6 +160,7 @@ export type PdfInput = Blob | ArrayBuffer | Uint8Array | string;
 
 declare global {
   interface Window {
+    logaPrint?: LpmPrinterBridge;
     lpmPrinter?: LpmPrinterBridge;
   }
 }

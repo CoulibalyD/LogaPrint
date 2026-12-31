@@ -217,33 +217,36 @@ export function installWindowPrintInterceptor(
             fallbackToBrowserOnError: false
         };
 
+        const target = resolved;
         dispatchWindowEvent('beforeprint');
 
-        const html = resolved.elementId
-            ? captureElementHtml(resolved.elementId, resolved.title)
-            : captureCurrentDocumentHtml();
-
-        if (!html) {
-            const errResult: PrintResult = {
-                success: false,
-                format,
-                errorCode: 'INVALID_PAYLOAD',
-                errorMessage: resolved.elementId
-                    ? `Zone d'impression introuvable (#${resolved.elementId}).`
-                    : 'Impossible de capturer le contenu HTML de la page.'
-            };
-            dispatchWindowEvent('afterprint');
-            if (options.onPrintError) {
-                options.onPrintError(errResult);
+        const runPrint = async (): Promise<PrintResult> => {
+            if (!target.elementId) {
+                const nativePageRes = await printerService.printCurrentPageNative(format, mergedOptions);
+                if (nativePageRes) {
+                    return nativePageRes;
+                }
             }
-            if (options.onPrintComplete) {
-                options.onPrintComplete(errResult);
-            }
-            return;
-        }
 
-        void printerService
-            .printHtml(format, html, mergedOptions)
+            const html = target.elementId
+                ? captureElementHtml(target.elementId, target.title)
+                : captureCurrentDocumentHtml();
+
+            if (!html) {
+                return {
+                    success: false,
+                    format,
+                    errorCode: 'INVALID_PAYLOAD',
+                    errorMessage: target.elementId
+                        ? `Zone d'impression introuvable (#${target.elementId}).`
+                        : 'Impossible de capturer le contenu HTML de la page.'
+                };
+            }
+
+            return await printerService.printHtml(format, html, mergedOptions);
+        };
+
+        void runPrint()
             .then((result) => {
                 const shouldFallback =
                     !result.success &&

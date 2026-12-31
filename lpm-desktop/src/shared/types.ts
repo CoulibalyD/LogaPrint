@@ -114,6 +114,14 @@ export interface PrintPdfRequest {
   options?: PrintPdfOptions;
 }
 
+export interface PrintCurrentPageRequest {
+  format?: PrintFormat;
+  options?: Pick<
+    PrintHtmlOptions,
+    'landscape' | 'copies' | 'printerNameOverride' | 'jobName' | 'paperWidthMm' | 'thermalBottomFeedMm'
+  >;
+}
+
 export type PrintErrorCode =
   | 'NO_PRINTER_FOR_FORMAT'
   | 'PRINTER_NOT_FOUND'
@@ -128,7 +136,13 @@ export interface PrintResult {
   format: PrintFormat;
   printerUsed?: string;
   selectionSource?: PrinterSelectionSource;
-  engine?: 'electron-html' | 'sumatrapdf' | 'cups-lp' | 'electron-pdf-fallback' | 'browser-fallback';
+  engine?:
+    | 'electron-html'
+    | 'electron-current-page'
+    | 'sumatrapdf'
+    | 'cups-lp'
+    | 'electron-pdf-fallback'
+    | 'browser-fallback';
   durationMs?: number;
   errorCode?: PrintErrorCode;
   errorMessage?: string;
@@ -141,6 +155,7 @@ export interface LpmPrinterBridge {
   setOverride(format: PrintFormat, printerName: string | null): Promise<WorkstationPrinterState>;
   resetOverrides(): Promise<WorkstationPrinterState>;
   printHtml(request: PrintHtmlRequest): Promise<PrintResult>;
+  printCurrentPage?(request?: PrintCurrentPageRequest): Promise<PrintResult>;
   printPdf(request: PrintPdfRequest): Promise<PrintResult>;
   printTestPage(format: PrintFormat, printerNameOverride?: string): Promise<PrintResult>;
   openServerSetup(): Promise<void>;
@@ -148,6 +163,7 @@ export interface LpmPrinterBridge {
 
 export interface ServerConfigState {
   serverUrl: string;
+  appTitle: string;
   workstationName: string;
   appVersion: string;
 }
@@ -163,6 +179,7 @@ export interface LpmSetupBridge {
   getServerConfig(): Promise<ServerConfigState>;
   testServerUrl(rawUrl: string): Promise<ServerTestResult>;
   saveServerUrlAndLaunch(rawUrl: string): Promise<{ ok: boolean; error?: string }>;
+  openLogsFolder(): Promise<{ ok: boolean; path?: string; error?: string }>;
 }
 
 export const ALL_PRINT_FORMATS: readonly PrintFormat[] = ['THERMAL_80', 'A4', 'LABEL_ROLL'] as const;
@@ -172,10 +189,12 @@ export const IPC_CHANNELS = {
   PRINTER_SET_OVERRIDE: 'lpm:printer:set-override',
   PRINTER_RESET_OVERRIDES: 'lpm:printer:reset-overrides',
   PRINTER_PRINT_HTML: 'lpm:printer:print-html',
+  PRINTER_PRINT_CURRENT_PAGE: 'lpm:printer:print-current-page',
   PRINTER_PRINT_PDF: 'lpm:printer:print-pdf',
   PRINTER_PRINT_TEST: 'lpm:printer:print-test',
   PRINTER_OPEN_SETUP: 'lpm:printer:open-setup',
   SETUP_GET_CONFIG: 'lpm:setup:get-config',
   SETUP_TEST_URL: 'lpm:setup:test-url',
   SETUP_SAVE_AND_LAUNCH: 'lpm:setup:save-and-launch',
+  SETUP_OPEN_LOGS: 'lpm:setup:open-logs',
 } as const;

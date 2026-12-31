@@ -1,0 +1,44 @@
+name: CI — LogaPrint Tests & Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install & test lpm-desktop
+        working-directory: lpm-desktop
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Install, typecheck & test nextjs-integration
+        working-directory: nextjs-integration
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+
+      - name: Smoke-test generic integration script
+        shell: bash
+        run: |
+          mkdir -p /tmp/lp-demo-next/src/app
+          echo '{"name":"demo","dependencies":{"next":"15.0.0"}}' > /tmp/lp-demo-next/package.json
+          echo 'export function f(){ window.print(); }' > /tmp/lp-demo-next/src/app/page.tsx
+          node scripts/integrate-logaprint.mjs /tmp/lp-demo-next --dry-run

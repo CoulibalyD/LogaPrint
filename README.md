@@ -66,8 +66,8 @@ Vous pouvez aussi piloter le format directement depuis le HTML sans toucher au J
 ```bash
 cd lpm-desktop
 npm install
-LPM_SERVER_URL=http://localhost:4200 npm run dev
-# ou http://localhost:3000 pour Next.js (ou sans variable pour saisir l'URL dans l'UI)
+LOGAPRINT_SERVER_URL=http://localhost:4200 npm run dev
+# (alias LPM_SERVER_URL toujours supporté ; ou sans variable pour saisir l'URL dans l'UI)
 ```
 
 Raccourci intégré à tout moment : **`Ctrl+Shift+S`** (Windows/Linux) ou **`Cmd+Shift+S`** (macOS) pour ouvrir l'écran de configuration serveur LAN & imprimantes du poste physique.
@@ -89,29 +89,31 @@ Sur une machine Windows :
 ```bash
 cd lpm-desktop
 npm install
-npm run setup:sumatra   # Télécharge SumatraPDF.exe dans resources/bin/
+npm run setup:sumatra   # Télécharge et vérifie (SHA-256) SumatraPDF.exe dans resources/bin/
 npm test
-npm run dist:win        # Génère release/Loga-Pharma-Setup-1.0.0.exe
+npm run dist:win        # Génère release/LogaPrint-Setup-1.1.0.exe
 ```
 
-Pour pré-configurer l'adresse du serveur LAN sans saisie sur chaque poste, déposez un fichier `default-config.json` à côté de l'exécutable :
+Pour pré-configurer l'adresse du serveur LAN (et le titre de fenêtre optionnel) sans saisie sur chaque poste, déposez un fichier `default-config.json` à côté de l'exécutable :
 
 ```json
 {
-  "serverUrl": "http://192.168.1.50"
+  "serverUrl": "http://192.168.1.50",
+  "appTitle": "LogaPrint"
 }
 ```
 
-## Contrat JS exposé (`window.lpmPrinter`)
+## Contrat JS exposé (`window.logaPrint` + alias `window.lpmPrinter`)
 
 ```ts
-window.lpmPrinter = {
+window.logaPrint = { // également exposé sous window.lpmPrinter (rétrocompatibilité)
   isDesktopApp: true,
-  version: '1.0.0',
+  version: '1.1.0',
   getState(options?: { forceRefresh?: boolean }): Promise<WorkstationPrinterState>,
   setOverride(format: 'THERMAL_80' | 'A4' | 'LABEL_ROLL', printerName: string | null): Promise<WorkstationPrinterState>,
   resetOverrides(): Promise<WorkstationPrinterState>,
   printHtml({ format, html, options }): Promise<PrintResult>,
+  printCurrentPage({ format, options }): Promise<PrintResult>,
   printPdf({ format, pdfBase64, options }): Promise<PrintResult>,
   printTestPage(format, printerNameOverride?): Promise<PrintResult>,
   openServerSetup(): Promise<void>,

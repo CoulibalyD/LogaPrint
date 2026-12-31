@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, shell, WebFrameMain } from 'electron';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
@@ -7,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ALL_PRINT_FORMATS,
   IPC_CHANNELS,
+  PrintCurrentPageRequest,
   PrintFormat,
   PrintHtmlRequest,
   PrintPdfRequest,
@@ -16,16 +18,22 @@ import {
   WorkstationPrinterState,
 } from '../shared/types';
 import { extractOrigin, normalizeServerUrl, WorkstationConfigStore } from './config-store';
-import { printHtmlSilently } from './html-printer';
+import { printCurrentWebContentsSilently, printHtmlSilently } from './html-printer';
+import { AppLogger } from './logger';
 import { detectPdfEngine, printPdfSilently } from './pdf-printer';
-import { SequentialPrintQueue } from './print-queue';
+import { PerPrinterPrintQueue } from './print-queue';
 import { RawElectronPrinter, resolveWorkstationPrinters } from './printer-classifier';
 import { buildTestPageHtml } from './test-pages';
 import { clearWindowsProbeCache, probeWindowsPrinters } from './windows-printer-probe';
 
+// Limites de sécurité IPC pour éviter toute saturation mémoire accidentelle
+const MAX_HTML_PAYLOAD_BYTES = 30 * 1024 * 1024; // 30 Mo
+const MAX_PDF_BASE64_CHARS = 70 * 1024 * 1024; // ~50 Mo PDF brut
+
 let mainWindow: BrowserWindow | null = null;
 let configStore: WorkstationConfigStore;
-const printQueue = new SequentialPrintQueue();
+let logger: AppLogger;
+const printQueue = new PerPrinterPrintQueue();
 
 const ASSETS_DIR = path.resolve(__dirname, '../../assets');
 const SETUP_HTML_PATH = path.join(ASSETS_DIR, 'setup.html');
@@ -37,7 +45,11 @@ function parseCliServerUrl(): string | undefined {
       return arg.slice('--server-url='.length).trim();
     }
   }
-  return process.env.LPM_SERVER_URL?.trim() || undefined;
+  return (
+    process.env.LOGAPRINT_SERVER_URL?.trim() ||
+    process.env.LPM_SERVER_URL?.trim() ||
+    undefined
+  );
 }
 
 function isValidFormat(format: unknown): format is PrintFormat {
@@ -122,6 +134,23 @@ function resolveTargetPrinter(
   return { printerName: res.printerName, source: res.source };
 }
 
+function logPrintOutcome(kind: string, result: PrintResult): void {
+  const meta = {
+    kind,
+    format: result.format,
+    printer: result.printerUsed,
+    source: result.selectionSource,
+    engine: result.engine,
+    durationMs: result.durationMs,
+    errorCode: result.errorCode,
+  };
+  if (result.success) {
+    logger.info('Impression réussie', meta);
+  } else {
+    logger.error(result.errorMessage || 'Échec impression', meta);
+  }
+}
+
 async function testServerReachability(rawUrl: string): Promise<ServerTestResult> {
   let normalizedUrl: string;
   try {
@@ -179,13 +208,28 @@ function loadAppOrSetup(): void {
   void mainWindow.loadURL(serverUrl);
 }
 
+async function openLogsDirectory(): Promise<{ ok: boolean; path?: string; error?: string }> {
+  try {
+    const dir = logger.getLogDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const errMsg = await shell.openPath(dir);
+    if (errMsg) {
+      return { ok: false, path: dir, error: errMsg };
+    }
+    return { ok: true, path: dir };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 function buildAppMenu(): void {
+  const appTitle = configStore.load().appTitle || 'LogaPrint';
   const template: Electron.MenuItemConstructorOptions[] = [
     {
-      label: 'Loga Pharma',
+      label: appTitle,
       submenu: [
         {
-          label: 'Ouvrir Loga Pharma',
+          label: `Ouvrir ${appTitle}`,
           click: () => loadAppOrSetup(),
         },
         {
@@ -200,6 +244,10 @@ function buildAppMenu(): void {
             clearWindowsProbeCache();
             void getWorkstationPrinterState(true);
           },
+        },
+        {
+          label: 'Ouvrir le dossier des logs (Support)',
+          click: () => void openLogsDirectory(),
         },
         { type: 'separator' },
         { role: 'quit', label: 'Quitter' },
@@ -241,7 +289,7 @@ function buildAppMenu(): void {
 }
 
 function registerIpcHandlers(): void {
-  // --- Bridge Imprimantes (accessible par l'app LPM autorisée + setup.html) ---
+  // --- Bridge Imprimantes (accessible par l'app autorisée + setup.html) ---
   ipcMain.handle(IPC_CHANNELS.PRINTER_GET_STATE, async (event, opts?: { forceRefresh?: boolean }) => {
     if (!isAuthorizedPrinterFrame(event.senderFrame)) {
       throw new Error('UNAUTHORIZED_ORIGIN');
@@ -259,6 +307,7 @@ function registerIpcHandlers(): void {
         throw new Error(`Format invalide : ${String(format)}`);
       }
       configStore.setPrinterOverride(format, printerName);
+      logger.info('Surcharge imprimante modifiée', { format, printerName });
       return await getWorkstationPrinterState(false);
     },
   );
@@ -268,6 +317,7 @@ function registerIpcHandlers(): void {
       throw new Error('UNAUTHORIZED_ORIGIN');
     }
     configStore.resetPrinterOverrides();
+    logger.info('Surcharges imprimantes réinitialisées en Auto');
     return await getWorkstationPrinterState(true);
   });
 
@@ -290,11 +340,23 @@ function registerIpcHandlers(): void {
       };
     }
 
-    return await printQueue.enqueue(async () => {
-      const state = await getWorkstationPrinterState(false);
-      const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
-      if ('error' in target) return target.error;
+    if (typeof request.html !== 'string' || Buffer.byteLength(request.html, 'utf8') > MAX_HTML_PAYLOAD_BYTES) {
+      return {
+        success: false,
+        format: request.format,
+        errorCode: 'INVALID_PAYLOAD',
+        errorMessage: 'Le document HTML est invalide ou dépasse la taille maximale autorisée (30 Mo).',
+      };
+    }
 
+    const state = await getWorkstationPrinterState(false);
+    const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
+    if ('error' in target) {
+      logPrintOutcome('html', target.error);
+      return target.error;
+    }
+
+    const result = await printQueue.enqueueFor(target.printerName, async () => {
       return await printHtmlSilently({
         format: request.format,
         html: request.html,
@@ -303,7 +365,43 @@ function registerIpcHandlers(): void {
         options: request.options,
       });
     });
+    logPrintOutcome('html', result);
+    return result;
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.PRINTER_PRINT_CURRENT_PAGE,
+    async (event, request?: PrintCurrentPageRequest): Promise<PrintResult> => {
+      const format: PrintFormat = isValidFormat(request?.format) ? request.format : 'A4';
+      if (!isAuthorizedPrinterFrame(event.senderFrame)) {
+        return {
+          success: false,
+          format,
+          errorCode: 'UNAUTHORIZED_ORIGIN',
+          errorMessage: 'Origine non autorisée à imprimer.',
+        };
+      }
+
+      const state = await getWorkstationPrinterState(false);
+      const target = resolveTargetPrinter(state, format, request?.options?.printerNameOverride);
+      if ('error' in target) {
+        logPrintOutcome('current-page', target.error);
+        return target.error;
+      }
+
+      const result = await printQueue.enqueueFor(target.printerName, async () => {
+        return await printCurrentWebContentsSilently({
+          webContents: event.sender,
+          format,
+          printerName: target.printerName,
+          selectionSource: target.source,
+          options: request?.options,
+        });
+      });
+      logPrintOutcome('current-page', result);
+      return result;
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.PRINTER_PRINT_PDF, async (event, request: PrintPdfRequest): Promise<PrintResult> => {
     if (!isAuthorizedPrinterFrame(event.senderFrame)) {
@@ -324,11 +422,23 @@ function registerIpcHandlers(): void {
       };
     }
 
-    return await printQueue.enqueue(async () => {
-      const state = await getWorkstationPrinterState(false);
-      const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
-      if ('error' in target) return target.error;
+    if (typeof request.pdfBase64 !== 'string' || request.pdfBase64.length > MAX_PDF_BASE64_CHARS) {
+      return {
+        success: false,
+        format: request.format,
+        errorCode: 'INVALID_PAYLOAD',
+        errorMessage: 'Le PDF fourni est invalide ou dépasse la taille maximale autorisée (~50 Mo).',
+      };
+    }
 
+    const state = await getWorkstationPrinterState(false);
+    const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
+    if ('error' in target) {
+      logPrintOutcome('pdf', target.error);
+      return target.error;
+    }
+
+    const result = await printQueue.enqueueFor(target.printerName, async () => {
       return await printPdfSilently({
         format: request.format,
         pdfBase64: request.pdfBase64,
@@ -337,6 +447,8 @@ function registerIpcHandlers(): void {
         options: request.options,
       });
     });
+    logPrintOutcome('pdf', result);
+    return result;
   });
 
   ipcMain.handle(
@@ -359,16 +471,20 @@ function registerIpcHandlers(): void {
         };
       }
 
-      return await printQueue.enqueue(async () => {
-        const state = await getWorkstationPrinterState(true);
-        const target = resolveTargetPrinter(state, format, printerNameOverride);
-        if ('error' in target) return target.error;
+      const state = await getWorkstationPrinterState(true);
+      const target = resolveTargetPrinter(state, format, printerNameOverride);
+      if ('error' in target) {
+        logPrintOutcome('test-page', target.error);
+        return target.error;
+      }
 
-        const html = buildTestPageHtml(format, {
-          workstationName: state.workstationName,
-          printerName: target.printerName,
-        });
+      const html = buildTestPageHtml(format, {
+        workstationName: state.workstationName,
+        printerName: target.printerName,
+        appTitle: configStore.load().appTitle || 'LogaPrint',
+      });
 
+      const result = await printQueue.enqueueFor(target.printerName, async () => {
         return await printHtmlSilently({
           format,
           html,
@@ -376,6 +492,8 @@ function registerIpcHandlers(): void {
           selectionSource: target.source,
         });
       });
+      logPrintOutcome('test-page', result);
+      return result;
     },
   );
 
@@ -391,8 +509,10 @@ function registerIpcHandlers(): void {
     if (!isSetupFrame(event.senderFrame)) {
       throw new Error('UNAUTHORIZED_ORIGIN');
     }
+    const cfg = configStore.load();
     return {
-      serverUrl: configStore.load().serverUrl,
+      serverUrl: cfg.serverUrl,
+      appTitle: cfg.appTitle || 'LogaPrint',
       workstationName: os.hostname(),
       appVersion: app.getVersion(),
     };
@@ -411,6 +531,7 @@ function registerIpcHandlers(): void {
     }
     try {
       const saved = configStore.setServerUrl(rawUrl);
+      logger.info('Adresse serveur enregistrée', { serverUrl: saved.serverUrl });
       if (mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL(saved.serverUrl);
       }
@@ -419,13 +540,21 @@ function registerIpcHandlers(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+
+  ipcMain.handle(IPC_CHANNELS.SETUP_OPEN_LOGS, async (event) => {
+    if (!isSetupFrame(event.senderFrame)) {
+      throw new Error('UNAUTHORIZED_ORIGIN');
+    }
+    return await openLogsDirectory();
+  });
 }
 
 function createMainWindow(): void {
   const preloadPath = path.resolve(__dirname, '../preload/index.js');
+  const appTitle = configStore.load().appTitle || 'LogaPrint';
 
   mainWindow = new BrowserWindow({
-    title: 'Loga Pharma',
+    title: appTitle,
     width: 1366,
     height: 860,
     minWidth: 1024,
@@ -441,7 +570,7 @@ function createMainWindow(): void {
 
   mainWindow.maximize();
 
-  // Liens externes -> navigateur système ; popups même origine -> fenêtre LPM avec bridge
+  // Liens externes -> navigateur système ; popups même origine -> fenêtre LogaPrint avec bridge
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const allowedOrigin = extractOrigin(configStore.load().serverUrl);
     const targetOrigin = extractOrigin(url);
@@ -465,11 +594,12 @@ function createMainWindow(): void {
   });
 
   // Si le serveur LAN est injoignable (ex. démarrage Docker ou changement IP)
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
     // -3 = ERR_ABORTED (navigation normale interrompue par une redirection)
     if (errorCode === -3) return;
     if (validatedURL && validatedURL.startsWith(SETUP_FILE_URL)) return;
+    logger.warn('Serveur LAN injoignable', { errorCode, errorDesc, validatedURL });
     openSetupScreen('unreachable');
   });
 
@@ -493,12 +623,27 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    const userDataDir = app.getPath('userData');
+    logger = new AppLogger(userDataDir);
+
     const seedConfigPath = path.join(path.dirname(process.execPath), 'default-config.json');
     configStore = new WorkstationConfigStore({
-      storageDir: app.getPath('userData'),
+      storageDir: userDataDir,
       seedConfigPath,
       overrideServerUrl: parseCliServerUrl(),
     });
+
+    const cfg = configStore.load();
+    logger.info('Démarrage LogaPrint', {
+      version: app.getVersion(),
+      platform: process.platform,
+      workstation: os.hostname(),
+      appTitle: cfg.appTitle,
+      serverUrl: cfg.serverUrl || '(non configuré)',
+    });
+
+    // Préchauffe la sonde Windows en arrière-plan (évite la latence .NET à froid sur la 1re impression)
+    void probeWindowsPrinters({ forceRefresh: true });
 
     buildAppMenu();
     registerIpcHandlers();

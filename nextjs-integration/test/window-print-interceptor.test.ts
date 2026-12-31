@@ -239,3 +239,44 @@ test('resolveTarget retournant null laisse passer directement le window.print() 
     delete (globalThis as Record<string, unknown>).document;
   }
 });
+
+test('utilise window.logaPrint et préfère printCurrentPage natif quand disponible (>= 1.1.0)', async () => {
+  let nativePageCalls = 0;
+  let htmlCalls = 0;
+
+  const mockWindow = {
+    location: { href: 'http://192.168.1.50/factures/99' },
+    print: () => {},
+    dispatchEvent: () => true,
+    logaPrint: {
+      ...createBridge(async (req) => {
+        htmlCalls++;
+        return { success: true, format: req.format };
+      }),
+      async printCurrentPage(req?: { format?: 'THERMAL_80' | 'A4' | 'LABEL_ROLL' }) {
+        nativePageCalls++;
+        return {
+          success: true,
+          format: req?.format ?? 'A4',
+          printerUsed: 'HP LaserJet',
+          engine: 'electron-current-page' as const,
+        };
+      },
+    },
+  };
+
+  (globalThis as Record<string, unknown>).window = mockWindow;
+  (globalThis as Record<string, unknown>).document = createMockDocument();
+
+  const handle = installWindowPrintInterceptor({ defaultFormat: 'A4' });
+  try {
+    mockWindow.print();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(nativePageCalls, 1);
+    assert.equal(htmlCalls, 0);
+  } finally {
+    handle.uninstall();
+    delete (globalThis as Record<string, unknown>).window;
+    delete (globalThis as Record<string, unknown>).document;
+  }
+});

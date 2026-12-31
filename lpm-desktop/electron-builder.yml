@@ -1,5 +1,5 @@
-appId: com.logaengineering.logapharma.desktop
-productName: Loga Pharma
+appId: com.logaengineering.logaprint.desktop
+productName: LogaPrint
 copyright: Copyright © Loga Engineering
 directories:
   output: release
@@ -20,14 +20,14 @@ win:
     - target: nsis
       arch:
         - x64
-  artifactName: "Loga-Pharma-Setup-${version}.${ext}"
+  artifactName: "LogaPrint-Setup-${version}.${ext}"
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: "Loga Pharma"
+  shortcutName: "LogaPrint"
   runAfterFinish: true
 portable:
-  artifactName: "Loga-Pharma-Portable-${version}.${ext}"
+  artifactName: "LogaPrint-Portable-${version}.${ext}"

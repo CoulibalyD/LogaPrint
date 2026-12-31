@@ -26,7 +26,7 @@ import {
 
 function getBridge(): LpmPrinterBridge | null {
   if (typeof window === 'undefined') return null;
-  const bridge = window.lpmPrinter;
+  const bridge = window.logaPrint || window.lpmPrinter;
   return bridge && bridge.isDesktopApp === true ? bridge : null;
 }
 
@@ -161,6 +161,34 @@ export const printerService = {
       };
     }
     return await bridge.printTestPage(format, printerNameOverride);
+  },
+
+  /**
+   * Imprime directement la page Web courante via le WebContents actif d'Electron
+   * (0 fichier temporaire, 0 CORS sur les polices locales) si supporté par LogaPrint >= 1.1.
+   * Retourne null si le bridge natif `printCurrentPage` n'est pas disponible.
+   */
+  async printCurrentPageNative(
+    format: PrintFormat = 'A4',
+    options?: PrintHtmlOptions,
+  ): Promise<PrintResult | null> {
+    const bridge = getBridge();
+    if (!bridge || typeof bridge.printCurrentPage !== 'function') {
+      return null;
+    }
+    return await bridge.printCurrentPage({
+      format,
+      options: options
+        ? {
+            paperWidthMm: options.paperWidthMm,
+            thermalBottomFeedMm: options.thermalBottomFeedMm,
+            landscape: options.landscape,
+            copies: options.copies,
+            printerNameOverride: options.printerNameOverride,
+            jobName: options.jobName,
+          }
+        : undefined,
+    });
   },
 
   /**

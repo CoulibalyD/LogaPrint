@@ -222,27 +222,33 @@ export function installWindowPrintInterceptor(
 
     dispatchWindowEvent('beforeprint');
 
-    const html = resolved.elementId
-      ? captureElementHtml(resolved.elementId, resolved.title)
-      : captureCurrentDocumentHtml();
+    const runPrint = async (): Promise<PrintResult> => {
+      if (!resolved!.elementId) {
+        const nativePageRes = await printerService.printCurrentPageNative(format, mergedOptions);
+        if (nativePageRes) {
+          return nativePageRes;
+        }
+      }
 
-    if (!html) {
-      const errResult: PrintResult = {
-        success: false,
-        format,
-        errorCode: 'INVALID_PAYLOAD',
-        errorMessage: resolved.elementId
-          ? `Zone d'impression introuvable (#${resolved.elementId}).`
-          : 'Impossible de capturer le contenu HTML de la page.',
-      };
-      dispatchWindowEvent('afterprint');
-      options.onPrintError?.(errResult);
-      options.onPrintComplete?.(errResult);
-      return;
-    }
+      const html = resolved!.elementId
+        ? captureElementHtml(resolved!.elementId, resolved!.title)
+        : captureCurrentDocumentHtml();
 
-    void printerService
-      .printHtml(format, html, mergedOptions)
+      if (!html) {
+        return {
+          success: false,
+          format,
+          errorCode: 'INVALID_PAYLOAD',
+          errorMessage: resolved!.elementId
+            ? `Zone d'impression introuvable (#${resolved!.elementId}).`
+            : 'Impossible de capturer le contenu HTML de la page.',
+        };
+      }
+
+      return await printerService.printHtml(format, html, mergedOptions);
+    };
+
+    void runPrint()
       .then((result) => {
         const shouldFallback =
           !result.success &&

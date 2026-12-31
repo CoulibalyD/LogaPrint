@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Loga Pharma — Configuration du poste</title>
+  <title>LogaPrint — Configuration du poste</title>
   <style>
     :root {
       --primary: #0f766e;
@@ -120,18 +120,23 @@
 <body>
   <div class="container">
     <div class="card">
-      <h1>Loga Pharma — Configuration du poste</h1>
-      <p class="sub" id="workstationMeta">Chargement des informations du poste…</p>
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+        <div>
+          <h1 id="pageHeading">LogaPrint — Configuration du poste</h1>
+          <p class="sub" id="workstationMeta">Chargement des informations du poste…</p>
+        </div>
+        <button class="secondary" id="btnOpenLogs">Ouvrir les logs</button>
+      </div>
       <div id="bannerAlert" class="alert"></div>
     </div>
 
     <div class="card">
-      <h2>1. Adresse du serveur Loga Pharma (LAN)</h2>
-      <p class="sub">Exemple : <code>http://192.168.1.50:3000</code> ou <code>http://serveur-lpm</code></p>
+      <h2>1. Adresse du serveur web applicatif (LAN)</h2>
+      <p class="sub">Exemple : <code>http://192.168.1.50</code>, <code>http://192.168.1.50:3000</code> ou <code>http://localhost:4200</code></p>
       <div class="row">
-        <input id="serverUrlInput" type="text" placeholder="http://192.168.1.50:3000" />
+        <input id="serverUrlInput" type="text" placeholder="http://192.168.1.50" />
         <button class="secondary" id="btnTestServer">Tester la connexion</button>
-        <button class="primary" id="btnSaveLaunch">Enregistrer et ouvrir LPM</button>
+        <button class="primary" id="btnSaveLaunch">Enregistrer et ouvrir</button>
       </div>
       <div id="serverAlert" class="alert"></div>
     </div>
@@ -140,7 +145,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div>
           <h2 style="margin-bottom:4px;">2. Imprimantes de ce poste physique</h2>
-          <p class="sub">Réglages stockés sur cet ordinateur (indépendants du vendeur connecté).</p>
+          <p class="sub">Réglages stockés sur cet ordinateur (indépendants de l'utilisateur connecté).</p>
         </div>
         <div style="display:flex; gap:8px;">
           <button class="secondary" id="btnRefreshPrinters">Rafraîchir</button>
@@ -156,10 +161,12 @@
 
   <script>
     const FORMAT_META = [
-      { key: 'THERMAL_80', label: 'Tickets thermiques (80 mm)', desc: 'Ventes, reçus, promesses, Tickets X/Z' },
-      { key: 'A4', label: 'Documents A4', desc: 'Factures, commandes, inventaires, planches étiquettes A4 4×10' },
-      { key: 'LABEL_ROLL', label: 'Étiqueteuse (50×30 mm)', desc: 'Rouleau d’étiquettes produits code-barres / QR' },
+      { key: 'THERMAL_80', label: 'Tickets thermiques (80 mm / 58 mm)', desc: 'Tickets de caisse, reçus thermiques, tickets X/Z' },
+      { key: 'A4', label: 'Documents A4', desc: 'Factures, bordereaux, états, inventaires, planches étiquettes A4 (4×10)' },
+      { key: 'LABEL_ROLL', label: 'Étiqueteuse (50×30 mm)', desc: 'Rouleau d’étiquettes code-barres / QR' },
     ];
+
+    const printerApi = window.logaPrint || window.lpmPrinter;
 
     function showAlert(el, type, text) {
       el.className = 'alert show ' + type;
@@ -171,11 +178,22 @@
       el.textContent = '';
     }
 
-    function sourceBadge(source) {
-      if (source === 'manual') return '<span class="badge manual">Forcée manuellement</span>';
-      if (source === 'auto') return '<span class="badge auto">Détectée automatiquement</span>';
-      if (source === 'default_fallback') return '<span class="badge auto">Imprimante OS par défaut</span>';
-      return '<span class="badge none">Aucune détectée</span>';
+    function createSourceBadge(source) {
+      const span = document.createElement('span');
+      if (source === 'manual') {
+        span.className = 'badge manual';
+        span.textContent = 'Forcée manuellement';
+      } else if (source === 'auto') {
+        span.className = 'badge auto';
+        span.textContent = 'Détectée automatiquement';
+      } else if (source === 'default_fallback') {
+        span.className = 'badge auto';
+        span.textContent = 'Imprimante OS par défaut';
+      } else {
+        span.className = 'badge none';
+        span.textContent = 'Aucune détectée';
+      }
+      return span;
     }
 
     function renderPrinters(state) {
@@ -191,7 +209,7 @@
       }
 
       const container = document.getElementById('formatsContainer');
-      container.innerHTML = '';
+      container.textContent = '';
 
       for (const fmt of FORMAT_META) {
         const res = state.resolved[fmt.key];
@@ -200,83 +218,128 @@
         const item = document.createElement('div');
         item.className = 'format-item';
 
-        const optionsHtml = [
-          `<option value="">— Détection automatique (${res.source !== 'manual' && res.printer ? res.printer.displayName : 'Auto'}) —</option>`,
-          ...state.printers.map((p) => {
-            const tags = [];
-            if (p.detectedCategory !== 'UNKNOWN') tags.push(p.detectedCategory);
-            if (p.paperSizeMm) tags.push(`${p.paperSizeMm.widthMm}×${p.paperSizeMm.heightMm}mm`);
-            if (p.isVirtual) tags.push('Virtuelle');
-            if (p.isOffline) tags.push('Hors-ligne');
-            const suffix = tags.length ? ` [${tags.join(' · ')}]` : '';
-            const selected = manualVal === p.name ? 'selected' : '';
-            return `<option value="${p.name.replace(/"/g, '&quot;')}" ${selected}>${p.displayName}${suffix}</option>`;
-          }),
-        ].join('');
+        // Header
+        const header = document.createElement('div');
+        header.className = 'format-header';
 
-        item.innerHTML = `
-          <div class="format-header">
-            <div>
-              <strong>${fmt.label}</strong>
-              <div class="meta" style="margin-top:2px;">${fmt.desc}</div>
-            </div>
-            ${sourceBadge(res.source)}
-          </div>
-          <div class="row" style="margin-top:8px;">
-            <select data-format="${fmt.key}">${optionsHtml}</select>
-            <button class="secondary" data-test="${fmt.key}" ${!res.printerName ? 'disabled' : ''}>Imprimer un test</button>
-          </div>
-          ${res.warning ? `<div class="meta" style="color:#92400e;">⚠ ${res.warning}</div>` : ''}
-          ${res.printer && res.printer.detectionReasons.length ? `<div class="meta">Diagnostic : ${res.printer.detectionReasons.join(' · ')}</div>` : ''}
-        `;
-        container.appendChild(item);
-      }
+        const titleWrap = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = fmt.label;
+        const descDiv = document.createElement('div');
+        descDiv.className = 'meta';
+        descDiv.style.marginTop = '2px';
+        descDiv.textContent = fmt.desc;
+        titleWrap.appendChild(strong);
+        titleWrap.appendChild(descDiv);
 
-      container.querySelectorAll('select[data-format]').forEach((sel) => {
-        sel.addEventListener('change', async (e) => {
-          const target = e.target;
-          const fmt = target.getAttribute('data-format');
-          const val = target.value || null;
-          const nextState = await window.lpmPrinter.setOverride(fmt, val);
+        header.appendChild(titleWrap);
+        header.appendChild(createSourceBadge(res.source));
+        item.appendChild(header);
+
+        // Controls row
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.style.marginTop = '8px';
+
+        const select = document.createElement('select');
+        select.setAttribute('data-format', fmt.key);
+
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent =
+          '— Détection automatique (' +
+          (res.source !== 'manual' && res.printer ? res.printer.displayName : 'Auto') +
+          ') —';
+        select.appendChild(autoOpt);
+
+        for (const p of state.printers) {
+          const tags = [];
+          if (p.detectedCategory !== 'UNKNOWN') tags.push(p.detectedCategory);
+          if (p.paperSizeMm) tags.push(`${p.paperSizeMm.widthMm}×${p.paperSizeMm.heightMm}mm`);
+          if (p.isVirtual) tags.push('Virtuelle');
+          if (p.isOffline) tags.push('Hors-ligne');
+          const suffix = tags.length ? ` [${tags.join(' · ')}]` : '';
+
+          const opt = document.createElement('option');
+          opt.value = p.name;
+          opt.textContent = p.displayName + suffix;
+          if (manualVal === p.name) {
+            opt.selected = true;
+          }
+          select.appendChild(opt);
+        }
+
+        select.addEventListener('change', async (e) => {
+          const val = e.target.value || null;
+          const nextState = await printerApi.setOverride(fmt.key, val);
           renderPrinters(nextState);
         });
-      });
 
-      container.querySelectorAll('button[data-test]').forEach((btn) => {
-        btn.addEventListener('click', async (e) => {
-          const fmt = e.target.getAttribute('data-test');
+        const btnTest = document.createElement('button');
+        btnTest.className = 'secondary';
+        btnTest.textContent = 'Imprimer un test';
+        btnTest.disabled = !res.printerName;
+        btnTest.addEventListener('click', async () => {
           const pAlert = document.getElementById('printerAlert');
-          btn.disabled = true;
+          btnTest.disabled = true;
           try {
-            const result = await window.lpmPrinter.printTestPage(fmt);
+            const result = await printerApi.printTestPage(fmt.key);
             if (result.success) {
-              showAlert(pAlert, 'ok', `Page de test ${fmt} envoyée sur « ${result.printerUsed} » (${result.durationMs} ms).`);
+              showAlert(
+                pAlert,
+                'ok',
+                `Page de test ${fmt.key} envoyée sur « ${result.printerUsed} » (${result.durationMs} ms).`
+              );
             } else {
               showAlert(pAlert, 'err', result.errorMessage || 'Échec du test d’impression.');
             }
           } finally {
-            btn.disabled = false;
+            btnTest.disabled = !res.printerName;
           }
         });
-      });
+
+        row.appendChild(select);
+        row.appendChild(btnTest);
+        item.appendChild(row);
+
+        if (res.warning) {
+          const warnDiv = document.createElement('div');
+          warnDiv.className = 'meta';
+          warnDiv.style.color = '#92400e';
+          warnDiv.textContent = '⚠ ' + res.warning;
+          item.appendChild(warnDiv);
+        }
+
+        if (res.printer && res.printer.detectionReasons && res.printer.detectionReasons.length) {
+          const diagDiv = document.createElement('div');
+          diagDiv.className = 'meta';
+          diagDiv.textContent = 'Diagnostic : ' + res.printer.detectionReasons.join(' · ');
+          item.appendChild(diagDiv);
+        }
+
+        container.appendChild(item);
+      }
     }
 
     async function init() {
-      const params = new URLSearchParams(window.location.search);
-      const reason = params.get('reason');
-      const banner = document.getElementById('bannerAlert');
-      if (reason === 'unreachable') {
-        showAlert(banner, 'err', 'Le serveur Loga Pharma est actuellement injoignable. Vérifiez le réseau local ou l’adresse IP ci-dessous.');
-      } else if (reason === 'first_run') {
-        showAlert(banner, 'warn', 'Premier démarrage sur ce poste : renseignez l’adresse IP du serveur Loga Pharma.');
-      }
-
       const cfg = await window.lpmSetup.getServerConfig();
+      const appTitle = cfg.appTitle || 'LogaPrint';
+      document.title = `${appTitle} — Configuration du poste`;
+      document.getElementById('pageHeading').textContent = `${appTitle} — Configuration du poste`;
       document.getElementById('workstationMeta').textContent =
         `Poste physique : ${cfg.workstationName} · Lanceur v${cfg.appVersion}`;
       document.getElementById('serverUrlInput').value = cfg.serverUrl || '';
 
-      const printerState = await window.lpmPrinter.getState({ forceRefresh: true });
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get('reason');
+      const banner = document.getElementById('bannerAlert');
+      if (reason === 'unreachable') {
+        showAlert(banner, 'err', `Le serveur ${appTitle} est actuellement injoignable. Vérifiez le réseau local ou l’adresse IP ci-dessous.`);
+      } else if (reason === 'first_run') {
+        showAlert(banner, 'warn', `Premier démarrage sur ce poste : renseignez l’adresse IP du serveur ${appTitle}.`);
+      }
+
+      const printerState = await printerApi.getState({ forceRefresh: true });
       renderPrinters(printerState);
 
       const serverAlert = document.getElementById('serverAlert');
@@ -301,13 +364,20 @@
       });
 
       document.getElementById('btnRefreshPrinters').addEventListener('click', async () => {
-        const state = await window.lpmPrinter.getState({ forceRefresh: true });
+        const state = await printerApi.getState({ forceRefresh: true });
         renderPrinters(state);
       });
 
       document.getElementById('btnResetPrinters').addEventListener('click', async () => {
-        const state = await window.lpmPrinter.resetOverrides();
+        const state = await printerApi.resetOverrides();
         renderPrinters(state);
+      });
+
+      document.getElementById('btnOpenLogs').addEventListener('click', async () => {
+        const res = await window.lpmSetup.openLogsFolder();
+        if (!res.ok) {
+          showAlert(banner, 'err', res.error || 'Impossible d’ouvrir le dossier des logs.');
+        }
       });
     }
 

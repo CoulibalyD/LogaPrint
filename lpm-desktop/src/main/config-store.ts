@@ -4,12 +4,14 @@ import { PrinterOverrides, PrintFormat } from '../shared/types';
 
 export interface WorkstationConfigData {
   serverUrl: string;
+  appTitle: string;
   overrides: PrinterOverrides;
   updatedAt: string;
 }
 
 const DEFAULT_CONFIG: WorkstationConfigData = {
   serverUrl: '',
+  appTitle: 'LogaPrint',
   overrides: {},
   updatedAt: new Date(0).toISOString(),
 };
@@ -103,6 +105,9 @@ export class WorkstationConfigStore {
         if (typeof seedRaw?.serverUrl === 'string' && seedRaw.serverUrl.trim()) {
           data.serverUrl = normalizeServerUrl(seedRaw.serverUrl);
         }
+        if (typeof seedRaw?.appTitle === 'string' && seedRaw.appTitle.trim()) {
+          data.appTitle = seedRaw.appTitle.trim().slice(0, 60);
+        }
       } catch {
         // Ignore un fichier seed invalide pour ne pas bloquer le démarrage
       }
@@ -114,6 +119,9 @@ export class WorkstationConfigStore {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
         if (typeof parsed?.serverUrl === 'string' && parsed.serverUrl.trim()) {
           data.serverUrl = normalizeServerUrl(parsed.serverUrl);
+        }
+        if (typeof parsed?.appTitle === 'string' && parsed.appTitle.trim()) {
+          data.appTitle = parsed.appTitle.trim().slice(0, 60);
         }
         if (parsed?.overrides && typeof parsed.overrides === 'object') {
           data.overrides = this.sanitizeOverrides(parsed.overrides);
@@ -192,6 +200,7 @@ export class WorkstationConfigStore {
   private clone(data: WorkstationConfigData): WorkstationConfigData {
     return {
       serverUrl: data.serverUrl,
+      appTitle: data.appTitle,
       overrides: { ...data.overrides },
       updatedAt: data.updatedAt,
     };

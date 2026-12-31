@@ -183,12 +183,14 @@ export class LpmPrinterService {
                 return this.triggerNativeWindowPrint(format);
             }
 
-            const html = captureCurrentDocumentHtml();
-            const result = await printerService.printHtml(format, html, {
-                ...options,
-                fallbackToBrowserOnMissingPrinter: false,
-                fallbackToBrowserOnError: false
-            });
+            const nativeResult = await printerService.printCurrentPageNative(format, options);
+            const result = nativeResult
+                ? nativeResult
+                : await printerService.printHtml(format, captureCurrentDocumentHtml(), {
+                    ...options,
+                    fallbackToBrowserOnMissingPrinter: false,
+                    fallbackToBrowserOnError: false
+                });
 
             if (
                 !result.success &&
