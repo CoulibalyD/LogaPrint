@@ -17,8 +17,24 @@
 ├── lpm-desktop/                  # Lanceur bureau Electron + TypeScript (Windows / macOS / Linux)
 ├── nextjs-integration/           # Module client Next.js / React (+ cœur pur TypeScript)
 ├── angular-integration/          # Module client Angular + Material (service + badge + modale)
+├── scripts/
+│   └── integrate-logaprint.mjs   # Script générique prêt à l'emploi pour intégrer LogaPrint dans un projet
 ├── INTEGRATION.md                # Guide d'intégration Next.js et packaging Windows (.exe)
 └── impression-imprimante-par-format.md  # Étude d'architecture et comparaison des options
+```
+
+## Intégration rapide dans un projet existant (1 commande)
+
+Le script `scripts/integrate-logaprint.mjs` (Node.js >= 18, 0 dépendance, macOS / Linux / Windows) détecte automatiquement **Next.js**, **Angular** ou **TypeScript pur**, copie les fichiers prêts à l'emploi et audite tous les `window.print()` / PDF existants du projet :
+
+```bash
+# Depuis un clone local de LogaPrint
+node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet
+
+# Options utiles
+node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet --dry-run
+node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet --framework=angular --dest=src/app/core/printing
+node scripts/integrate-logaprint.mjs /chemin/vers/mon-projet --framework=ts --force
 ```
 
 ## Démarrage rapide (développement)
