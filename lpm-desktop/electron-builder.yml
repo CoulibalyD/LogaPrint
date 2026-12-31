@@ -16,6 +16,7 @@ extraResources:
     filter:
       - "**/*"
 win:
+  icon: build-resources/icon.ico
   target:
     - target: nsis
       arch:
@@ -23,7 +24,7 @@ win:
   artifactName: "LogaPrint-Setup-${version}.${ext}"
 nsis:
   oneClick: false
-  perMachine: false
+  perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true

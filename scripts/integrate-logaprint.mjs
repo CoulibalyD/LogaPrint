@@ -35,7 +35,11 @@ Usage :
 
 Options :
   --framework=auto|nextjs|angular|ts   Force le type de projet (défaut : auto)
+  --core-only                          Copie uniquement le cœur pur TS (+ hook React si Next.js),
+                                       sans composants UI Tailwind/Material (idéal pour MUI / LPM)
   --dest=<chemin-relatif>              Dossier de destination personnalisé dans le projet cible
+                                       (ex. --dest=src/features/@printing pour Loga Pharma)
+  --alias=<préfixe>                    Préfixe d'import affiché dans les instructions (ex. src ou @)
   --repo=<url-git>                     URL du dépôt LogaPrint (utilisé hors clone local)
   --branch=<branche>                   Branche Git à utiliser (défaut : main)
   --dry-run                            Simule l'opération sans écrire aucun fichier
@@ -44,6 +48,7 @@ Options :
   -h, --help                           Affiche cette aide
 
 Exemples :
+  node scripts/integrate-logaprint.mjs ../lpm-frontend --core-only --dest=src/features/@printing --alias=src
   node scripts/integrate-logaprint.mjs ../mon-app-nextjs
   node scripts/integrate-logaprint.mjs ../mon-app-angular --dest=src/app/core/printing
   node scripts/integrate-logaprint.mjs ../mon-app-vue --framework=ts --dry-run
@@ -54,7 +59,9 @@ function parseArgs(argv) {
   const opts = {
     targetDir: '',
     framework: 'auto',
+    coreOnly: false,
     dest: '',
+    alias: '',
     repo: '',
     branch: 'main',
     dryRun: false,
@@ -70,12 +77,16 @@ function parseArgs(argv) {
       opts.dryRun = true;
     } else if (arg === '--force') {
       opts.force = true;
+    } else if (arg === '--core-only') {
+      opts.coreOnly = true;
     } else if (arg === '--no-audit') {
       opts.audit = false;
     } else if (arg.startsWith('--framework=')) {
       opts.framework = arg.slice('--framework='.length).trim().toLowerCase();
     } else if (arg.startsWith('--dest=')) {
       opts.dest = arg.slice('--dest='.length).trim();
+    } else if (arg.startsWith('--alias=')) {
+      opts.alias = arg.slice('--alias='.length).trim().replace(/\/+$/, '');
     } else if (arg.startsWith('--repo=')) {
       opts.repo = arg.slice('--repo='.length).trim();
     } else if (arg.startsWith('--branch=')) {
@@ -209,18 +220,33 @@ function listFilesRecursive(dir, baseDir = dir) {
   return results;
 }
 
-function buildCopyPlan(sourceRoot, targetDir, info, customDest) {
+function buildCopyPlan(sourceRoot, targetDir, info, opts) {
   const plan = []; // { from?: string, content?: string, to: string }
+  const customDest = opts.dest;
+  const coreOnly = opts.coreOnly;
 
   if (info.framework === 'nextjs') {
+    const libSrc = path.join(sourceRoot, 'nextjs-integration', 'src', 'lib', 'printing');
+    const compSrc = path.join(sourceRoot, 'nextjs-integration', 'src', 'components', 'printing');
+
+    if (coreOnly) {
+      const destRoot = customDest
+        ? path.resolve(targetDir, customDest)
+        : path.join(targetDir, info.hasSrcDir ? 'src' : '', 'lib', 'printing');
+      for (const f of listFilesRecursive(libSrc)) {
+        plan.push({
+          from: f.absPath,
+          to: path.join(destRoot, f.relPath),
+        });
+      }
+      return { plan, installedRoot: destRoot, skipAuditDirs: [destRoot] };
+    }
+
     const baseRoot = customDest
       ? path.resolve(targetDir, customDest)
       : info.hasSrcDir
         ? path.join(targetDir, 'src')
         : targetDir;
-
-    const libSrc = path.join(sourceRoot, 'nextjs-integration', 'src', 'lib', 'printing');
-    const compSrc = path.join(sourceRoot, 'nextjs-integration', 'src', 'components', 'printing');
 
     for (const f of listFilesRecursive(libSrc)) {
       plan.push({
@@ -244,7 +270,7 @@ function buildCopyPlan(sourceRoot, targetDir, info, customDest) {
     };
   }
 
-  if (info.framework === 'angular') {
+  if (info.framework === 'angular' && !coreOnly) {
     const destRoot = customDest
       ? path.resolve(targetDir, customDest)
       : path.join(targetDir, 'src', 'app', 'core', 'printing');
@@ -370,14 +396,19 @@ function auditExistingPrintCalls(targetDir, skipAuditDirs) {
   return hits;
 }
 
-function printNextSteps(targetDir, info, installedRoot, auditHits, dryRun) {
+function printNextSteps(targetDir, info, installedRoot, auditHits, opts) {
   const relRoot = path.relative(targetDir, installedRoot) || '.';
+  const importPrefix = opts.alias
+    ? `${opts.alias}/${relRoot.replace(/^src\//, '')}`
+    : relRoot.startsWith('src/')
+      ? `@/${relRoot.replace(/^src\//, '')}`
+      : `./${relRoot}`;
 
   console.log('\n==============================================================');
-  console.log(dryRun ? '  SIMULATION TERMINÉE (aucun fichier écrit)' : '  INTÉGRATION LOGAPRINT TERMINÉE');
+  console.log(opts.dryRun ? '  SIMULATION TERMINÉE (aucun fichier écrit)' : '  INTÉGRATION LOGAPRINT TERMINÉE');
   console.log('==============================================================');
   console.log(`Projet cible : ${info.projectName}`);
-  console.log(`Framework    : ${info.framework}`);
+  console.log(`Framework    : ${info.framework}${opts.coreOnly ? ' (core-only)' : ''}`);
   console.log(`Destination  : ${relRoot}`);
 
   if (auditHits.length > 0) {
@@ -394,20 +425,26 @@ function printNextSteps(targetDir, info, installedRoot, auditHits, dryRun) {
 
   console.log('\nProchaines étapes :');
   if (info.framework === 'nextjs') {
-    console.log(`  1. Ajoutez <PrinterStatusBadge /> dans votre barre de navigation ('use client') :`);
-    console.log(`       import { PrinterStatusBadge } from '@/components/printing/PrinterStatusBadge';`);
+    const libImport = opts.coreOnly ? importPrefix : `${opts.alias || '@'}/lib/printing`;
+    if (!opts.coreOnly) {
+      console.log(`  1. Ajoutez <PrinterStatusBadge /> dans votre barre de navigation ('use client') :`);
+      console.log(`       import { PrinterStatusBadge } from '${opts.alias || '@'}/components/printing/PrinterStatusBadge';`);
+    } else {
+      console.log(`  1. Mode --core-only : branchez vos propres composants UI (ex. MUI) sur useWorkstationPrinters() :`);
+      console.log(`       import { useWorkstationPrinters, printerService } from '${libImport}';`);
+    }
     console.log(`  2. Option zéro-suppression (si vos écrans utilisent déjà window.print()) :`);
-    console.log(`       import { installWindowPrintInterceptor } from '@/lib/printing';`);
+    console.log(`       import { installWindowPrintInterceptor } from '${libImport}';`);
     console.log(`       // Dans un Client Component racine (useEffect) :`);
     console.log(`       const handle = installWindowPrintInterceptor({ defaultFormat: 'A4' });`);
     console.log(`       return () => handle.uninstall();`);
-    console.log(`  3. Appels multi-formats explicites (tickets 80 mm, PDF, étiquettes) :`);
-    console.log(`       import { printerService } from '@/lib/printing';`);
-    console.log(`       await printerService.printReceiptHtml(html);       // Thermique 80 mm`);
-    console.log(`       await printerService.printA4Html(html);            // A4 HTML`);
-    console.log(`       await printerService.printA4Pdf(pdfBlob);          // A4 PDF`);
+    console.log(`  3. Appels multi-formats explicites (tickets 80 mm / multi-souches, PDF, étiquettes) :`);
+    console.log(`       import { printerService } from '${libImport}';`);
+    console.log(`       await printerService.printReceiptHtml(htmlOuSouches); // Thermique 80 mm`);
+    console.log(`       await printerService.printA4Html(html);               // A4 HTML`);
+    console.log(`       await printerService.printA4Pdf(pdfBlob);             // A4 PDF (orientation auto)`);
     console.log(`       await printerService.printLabelPdf(blob, { labelMode: 'ROLL_50x30' });`);
-  } else if (info.framework === 'angular') {
+  } else if (info.framework === 'angular' && !opts.coreOnly) {
     console.log(`  1. Importez LpmPrintingModule dans votre ToolbarModule / SharedModule :`);
     console.log(`       import { LpmPrintingModule } from './${relRoot.replace(/^src\/app\//, '')}/lpm-printing.module';`);
     if (!info.hasAngularMaterial) {
@@ -431,9 +468,9 @@ function printNextSteps(targetDir, info, installedRoot, auditHits, dryRun) {
     console.log(`       await printerService.printA4Pdf(pdfBlob);`);
   }
 
-  console.log(`\nPour tester en local avec le lanceur bureau Electron (LogaPrint) :`);
-  console.log(`  cd <dossier-LogaPrint>/lpm-desktop`);
-  console.log(`  LPM_SERVER_URL=http://localhost:${info.devPort} npm run dev\n`);
+  console.log(`\nPour tester en local avec LogaPrint (mode agent Chrome/Edge sur http://127.0.0.1:17022) :`);
+  console.log(`  cd <dossier-LogaPrint>/lpm-desktop && npm run dev`);
+  console.log(`  Puis ouvrez simplement votre app dans Chrome / Edge (ex. http://localhost:${info.devPort} ou :3022).\n`);
 }
 
 function main() {
@@ -462,12 +499,12 @@ function main() {
     const info = detectProjectInfo(targetDir, opts.framework);
     console.log(`LogaPrint — Intégration dans "${info.projectName}" (détecté : ${info.framework})`);
 
-    const { plan, installedRoot, skipAuditDirs } = buildCopyPlan(sourceRoot, targetDir, info, opts.dest);
+    const { plan, installedRoot, skipAuditDirs } = buildCopyPlan(sourceRoot, targetDir, info, opts);
     console.log(`\nCopie de ${plan.length} fichier(s) :`);
     executeCopyPlan(plan, targetDir, { dryRun: opts.dryRun, force: opts.force });
 
     const auditHits = opts.audit ? auditExistingPrintCalls(targetDir, skipAuditDirs) : [];
-    printNextSteps(targetDir, info, installedRoot, auditHits, opts.dryRun);
+    printNextSteps(targetDir, info, installedRoot, auditHits, opts);
   } finally {
     cleanup();
   }

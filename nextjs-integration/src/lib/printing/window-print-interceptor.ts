@@ -186,6 +186,9 @@ export function installWindowPrintInterceptor(
 
   let active = true;
 
+  // Préchauffe la détection de l'agent HTTP local (Chrome / Edge) dès l'installation
+  void printerService.checkAvailability(false);
+
   const interceptedPrint = (): void => {
     if (onlyInDesktopApp && !isDesktopPrintAvailable()) {
       invokeNativeWindowPrint();

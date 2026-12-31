@@ -13,10 +13,15 @@ export interface WindowsPrinterProbeInfo {
   paperHeightMm?: number;
 }
 
-const CACHE_TTL_MS = 15_000;
+// Cache long (30 min) : invalidé automatiquement dès que la liste d'imprimantes OS change
+// (branchement / débranchement USB) ou sur demande explicite `forceRefresh: true`.
+// Évite toute latence PowerShell récurrente au comptoir en période d'affluence.
+const CACHE_TTL_MS = 30 * 60 * 1000;
 
 let cachedMap: Map<string, WindowsPrinterProbeInfo> | null = null;
 let cacheTimestamp = 0;
+let cachedPrinterSignature: string | null = null;
+let inflightProbe: Promise<Map<string, WindowsPrinterProbeInfo>> | null = null;
 
 /**
  * Script PowerShell exécuté sans droits administrateur sur Windows 10/11.
@@ -61,6 +66,38 @@ $results | ConvertTo-Json -Compress -Depth 3
 `.trim();
 
 /**
+ * Calcule une empreinte stable de la liste d'imprimantes OS courante afin de détecter
+ * instantanément tout branchement/débranchement USB sans relancer PowerShell inutilement.
+ */
+export function computePrinterListSignature(printerNames: readonly string[]): string {
+  return [...printerNames]
+    .map((n) => n.trim().toLowerCase())
+    .sort()
+    .join('|');
+}
+
+export function shouldRefreshWindowsProbe(params: {
+  forceRefresh?: boolean;
+  printerSignature?: string;
+  now?: number;
+  ttlMs?: number;
+}): boolean {
+  if (params.forceRefresh) return true;
+  if (!cachedMap) return true;
+  const now = params.now ?? Date.now();
+  const ttl = params.ttlMs ?? CACHE_TTL_MS;
+  if (now - cacheTimestamp >= ttl) return true;
+  if (
+    params.printerSignature !== undefined &&
+    cachedPrinterSignature !== null &&
+    params.printerSignature !== cachedPrinterSignature
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Sonde les caractéristiques physiques des imprimantes Windows.
  * Retourne une Map indexée par nom d'imprimante en minuscules.
  * Sur macOS/Linux ou en cas d'erreur, retourne silencieusement une Map vide.
@@ -68,46 +105,66 @@ $results | ConvertTo-Json -Compress -Depth 3
 export async function probeWindowsPrinters(options?: {
   forceRefresh?: boolean;
   timeoutMs?: number;
+  printerNames?: readonly string[];
 }): Promise<Map<string, WindowsPrinterProbeInfo>> {
   if (process.platform !== 'win32') {
     return new Map();
   }
 
-  const now = Date.now();
-  if (!options?.forceRefresh && cachedMap && now - cacheTimestamp < CACHE_TTL_MS) {
-    return cachedMap;
+  const signature = options?.printerNames
+    ? computePrinterListSignature(options.printerNames)
+    : undefined;
+
+  if (!shouldRefreshWindowsProbe({ forceRefresh: options?.forceRefresh, printerSignature: signature })) {
+    return cachedMap!;
   }
 
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        WINDOWS_PROBE_SCRIPT,
-      ],
-      {
-        timeout: options?.timeoutMs ?? 9000,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-      },
-    );
-
-    const parsed = parseWindowsProbeJson(stdout);
-    cachedMap = parsed;
-    cacheTimestamp = Date.now();
-    return parsed;
-  } catch {
-    return cachedMap ?? new Map();
+  // Déduplique les appels concurrents à PowerShell
+  if (inflightProbe && !options?.forceRefresh) {
+    return await inflightProbe;
   }
+
+  const run = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          WINDOWS_PROBE_SCRIPT,
+        ],
+        {
+          timeout: options?.timeoutMs ?? 9000,
+          windowsHide: true,
+          maxBuffer: 1024 * 1024,
+        },
+      );
+
+      const parsed = parseWindowsProbeJson(stdout);
+      cachedMap = parsed;
+      cacheTimestamp = Date.now();
+      cachedPrinterSignature =
+        signature ?? computePrinterListSignature(Array.from(parsed.values()).map((p) => p.name));
+      return parsed;
+    } catch {
+      return cachedMap ?? new Map();
+    } finally {
+      inflightProbe = null;
+    }
+  })();
+
+  inflightProbe = run;
+  return await run;
 }
 
 export function clearWindowsProbeCache(): void {
   cachedMap = null;
   cacheTimestamp = 0;
+  cachedPrinterSignature = null;
+  inflightProbe = null;
 }
 
 export function parseWindowsProbeJson(stdout: string): Map<string, WindowsPrinterProbeInfo> {

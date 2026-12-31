@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AgentSettingsUpdate,
   LpmPrinterBridge,
   LpmSetupBridge,
   PrintCurrentPageRequest,
@@ -22,12 +23,13 @@ const CHANNELS = {
   SETUP_GET_CONFIG: 'lpm:setup:get-config',
   SETUP_TEST_URL: 'lpm:setup:test-url',
   SETUP_SAVE_AND_LAUNCH: 'lpm:setup:save-and-launch',
+  SETUP_SAVE_AGENT_SETTINGS: 'lpm:setup:save-agent-settings',
   SETUP_OPEN_LOGS: 'lpm:setup:open-logs',
 } as const;
 
 const printerBridge: LpmPrinterBridge = {
   isDesktopApp: true,
-  version: '1.1.0',
+  version: '2.0.0',
   getState: (options) => ipcRenderer.invoke(CHANNELS.PRINTER_GET_STATE, options),
   setOverride: (format: PrintFormat, printerName: string | null) =>
     ipcRenderer.invoke(CHANNELS.PRINTER_SET_OVERRIDE, format, printerName),
@@ -41,7 +43,7 @@ const printerBridge: LpmPrinterBridge = {
   openServerSetup: () => ipcRenderer.invoke(CHANNELS.PRINTER_OPEN_SETUP),
 };
 
-// Expose le nouveau nom officiel `window.logaPrint` et conserve `window.lpmPrinter`
+// Expose le nom officiel `window.logaPrint` et conserve `window.lpmPrinter`
 // comme alias 100 % rétrocompatible pour les intégrations existantes.
 contextBridge.exposeInMainWorld('logaPrint', printerBridge);
 contextBridge.exposeInMainWorld('lpmPrinter', printerBridge);
@@ -53,6 +55,8 @@ if (window.location.protocol === 'file:') {
     testServerUrl: (rawUrl: string) => ipcRenderer.invoke(CHANNELS.SETUP_TEST_URL, rawUrl),
     saveServerUrlAndLaunch: (rawUrl: string) =>
       ipcRenderer.invoke(CHANNELS.SETUP_SAVE_AND_LAUNCH, rawUrl),
+    saveAgentSettings: (settings: AgentSettingsUpdate) =>
+      ipcRenderer.invoke(CHANNELS.SETUP_SAVE_AGENT_SETTINGS, settings),
     openLogsFolder: () => ipcRenderer.invoke(CHANNELS.SETUP_OPEN_LOGS),
   };
   contextBridge.exposeInMainWorld('lpmSetup', setupBridge);

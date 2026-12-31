@@ -11,6 +11,7 @@ import {
     WindowPrintInterceptorOptions
 } from './window-print-interceptor';
 import {
+    LogaPrintTransportMode,
     PdfInput,
     PrintFormat,
     PrintHtmlOptions,
@@ -43,11 +44,15 @@ export class LpmPrinterService {
     private static activeInstance: LpmPrinterService | null = null;
 
     private readonly stateSubject = new BehaviorSubject<WorkstationPrinterState | null>(null);
+    private readonly transportModeSubject = new BehaviorSubject<LogaPrintTransportMode>(
+        printerService.getTransportMode()
+    );
     private readonly loadingSubject = new BehaviorSubject<boolean>(false);
     private readonly printingSubject = new BehaviorSubject<boolean>(false);
     private readonly errorSubject = new BehaviorSubject<string | null>(null);
 
     readonly state$: Observable<WorkstationPrinterState | null> = this.stateSubject.asObservable();
+    readonly transportMode$: Observable<LogaPrintTransportMode> = this.transportModeSubject.asObservable();
     readonly loading$: Observable<boolean> = this.loadingSubject.asObservable();
     readonly isPrinting$: Observable<boolean> = this.printingSubject.asObservable();
     readonly error$: Observable<string | null> = this.errorSubject.asObservable();
@@ -62,13 +67,16 @@ export class LpmPrinterService {
         @Optional() private readonly snackBar?: MatSnackBar
     ) {
         LpmPrinterService.activeInstance = this;
-        if (this.isDesktop) {
-            void this.refreshState(false);
-        }
+        // Détecte automatiquement Electron OU l'agent local HTTP (Chrome / Edge sur 127.0.0.1:17022)
+        void this.refreshState(false);
     }
 
     get isDesktop(): boolean {
-        return isDesktopPrintAvailable();
+        return this.transportModeSubject.value !== 'browser-fallback' || isDesktopPrintAvailable();
+    }
+
+    get transportMode(): LogaPrintTransportMode {
+        return this.transportModeSubject.value;
     }
 
     get currentState(): WorkstationPrinterState | null {
@@ -76,14 +84,21 @@ export class LpmPrinterService {
     }
 
     async refreshState(forceRefresh = false): Promise<WorkstationPrinterState | null> {
-        if (!this.isDesktop) {
-            return null;
-        }
         this.runInZone(() => {
             this.loadingSubject.next(true);
             this.errorSubject.next(null);
         });
         try {
+            const availability = await printerService.checkAvailability(forceRefresh);
+            this.runInZone(() => {
+                this.transportModeSubject.next(availability.mode);
+            });
+            if (!availability.available) {
+                this.runInZone(() => {
+                    this.stateSubject.next(null);
+                });
+                return null;
+            }
             const state = await printerService.getWorkstationState(forceRefresh);
             this.runInZone(() => {
                 this.stateSubject.next(state);
@@ -179,7 +194,11 @@ export class LpmPrinterService {
         const allowErrorFallback = options?.fallbackToBrowserOnError ?? false;
 
         return await this.runPrintTask(async () => {
-            if (!this.isDesktop) {
+            const availability = await printerService.checkAvailability(false);
+            this.runInZone(() => {
+                this.transportModeSubject.next(availability.mode);
+            });
+            if (!availability.available) {
                 return this.triggerNativeWindowPrint(format);
             }
 
@@ -236,9 +255,12 @@ export class LpmPrinterService {
         return await this.runPrintTask(() => printerService.printHtml(format, html, options), notifyOnError);
     }
 
-    async printReceiptHtml(html: string, options?: CurrentPagePrintOptions): Promise<PrintResult> {
+    async printReceiptHtml(
+        htmlOrPages: string | string[],
+        options?: CurrentPagePrintOptions
+    ): Promise<PrintResult> {
         const notifyOnError = options?.notifyOnError !== false;
-        return await this.runPrintTask(() => printerService.printReceiptHtml(html, options), notifyOnError);
+        return await this.runPrintTask(() => printerService.printReceiptHtml(htmlOrPages, options), notifyOnError);
     }
 
     async printA4Html(html: string, options?: CurrentPagePrintOptions): Promise<PrintResult> {

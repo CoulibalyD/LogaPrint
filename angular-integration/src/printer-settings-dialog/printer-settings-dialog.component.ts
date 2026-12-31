@@ -58,6 +58,12 @@ export class PrinterSettingsDialogComponent implements OnInit, OnDestroy {
     }
 
     ngOnInit(): void {
+        this.lpmPrinter.transportMode$
+            .pipe(takeUntil(this.destroy$))
+            .subscribe((mode) => {
+                this.isDesktop = mode !== 'browser-fallback';
+            });
+
         this.lpmPrinter.state$
             .pipe(takeUntil(this.destroy$))
             .subscribe((state) => {
@@ -76,9 +82,7 @@ export class PrinterSettingsDialogComponent implements OnInit, OnDestroy {
                 this.error = error;
             });
 
-        if (this.isDesktop) {
-            void this.lpmPrinter.refreshState(false);
-        }
+        void this.lpmPrinter.refreshState(false);
     }
 
     ngOnDestroy(): void {

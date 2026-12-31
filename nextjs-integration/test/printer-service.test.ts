@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   base64ToUint8Array,
+  configureLogaPrint,
   printerService,
+  resetLocalAgentProbeCache,
   resolveFormatForLabelMode,
   uint8ArrayToBase64,
 } from '../src/lib/printing/printer-service';
@@ -139,6 +141,73 @@ test('ne bascule pas en navigateur si fallbackToBrowserOnMissingPrinter=false', 
     assert.equal(res.success, false);
     assert.equal(res.errorCode, 'NO_PRINTER_FOR_FORMAT');
   } finally {
+    setMockBridge(undefined);
+  }
+});
+
+test('transport HTTP local (mode Chrome / Edge) détecte 127.0.0.1:17022 et envoie tickets multi-souches et PDF', async () => {
+  const originalFetch = globalThis.fetch;
+  const fetchLog: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+
+  (globalThis as Record<string, unknown>).window = {}; // Hors Electron : pas de window.logaPrint / lpmPrinter
+  resetLocalAgentProbeCache();
+  configureLogaPrint({ agentUrl: 'http://127.0.0.1:17022', enableLocalHttpAgent: true });
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = init?.method || 'GET';
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    fetchLog.push({ url, method, body });
+
+    if (url.endsWith('/health')) {
+      return new Response(JSON.stringify({ ok: true, name: 'LogaPrint', version: '2.0.0' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/v1/print/html')) {
+      return new Response(
+        JSON.stringify({ success: true, format: body?.format, printerUsed: 'XP-80C', engine: 'electron-html' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/api/v1/print/pdf')) {
+      return new Response(
+        JSON.stringify({ success: true, format: body?.format, printerUsed: 'HP LaserJet', engine: 'sumatrapdf' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const avail = await printerService.checkAvailability(true);
+    assert.equal(avail.available, true);
+    assert.equal(avail.mode, 'local-http-agent');
+    assert.equal(avail.version, '2.0.0');
+    assert.equal(printerService.getTransportMode(), 'local-http-agent');
+
+    // Ticket multi-souches (client + assurance)
+    const rHtml = await printerService.printReceiptHtml([
+      '<html><body>Souche Client</body></html>',
+      '<html><body>Souche Assurance</body></html>',
+    ]);
+    assert.equal(rHtml.success, true);
+    assert.equal(rHtml.printerUsed, 'XP-80C');
+    const htmlCall = fetchLog.find((c) => c.url.endsWith('/api/v1/print/html'));
+    assert.ok(htmlCall);
+    assert.equal((htmlCall.body?.htmlPages as string[])?.length, 2);
+
+    // PDF A4 en orientation: 'auto'
+    const samplePdf = new Blob(['%PDF-1.7 test'], { type: 'application/pdf' });
+    const rPdf = await printerService.printA4Pdf(samplePdf);
+    assert.equal(rPdf.success, true);
+    const pdfCall = fetchLog.find((c) => c.url.endsWith('/api/v1/print/pdf'));
+    assert.ok(pdfCall);
+    assert.equal((pdfCall.body?.options as Record<string, unknown>)?.orientation, 'auto');
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetLocalAgentProbeCache();
     setMockBridge(undefined);
   }
 });

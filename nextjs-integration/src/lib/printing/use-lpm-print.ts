@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { isDesktopPrintAvailable, printerService } from './printer-service';
+import { printerService } from './printer-service';
 import {
   LabelMode,
+  LogaPrintTransportMode,
   PdfInput,
   PrintFormat,
   PrintHtmlOptions,
@@ -14,13 +15,15 @@ import {
 } from './types';
 
 export interface UseLpmPrintReturn {
-  /** 'desktop' = lanceur Electron silencieux ; 'browser' = repli window.print() */
+  /** 'desktop' = LogaPrint actif (Electron ou agent HTTP Chrome/Edge) ; 'browser' = repli window.print() */
   mode: 'desktop' | 'browser';
+  /** Mode de transport exact : 'electron-bridge' | 'local-http-agent' | 'browser-fallback' */
+  transportMode: LogaPrintTransportMode;
   isPrinting: boolean;
   lastResult: PrintResult | null;
   lastError: string | null;
   clearError: () => void;
-  printReceiptHtml: (html: string, options?: PrintHtmlOptions) => Promise<PrintResult>;
+  printReceiptHtml: (htmlOrPages: string | string[], options?: PrintHtmlOptions) => Promise<PrintResult>;
   printA4Html: (html: string, options?: PrintHtmlOptions) => Promise<PrintResult>;
   printA4Pdf: (pdfInput: PdfInput, options?: PrintPdfOptions) => Promise<PrintResult>;
   printLabelPdf: (pdfInput: PdfInput, options: PrintLabelPdfOptions) => Promise<PrintResult>;
@@ -34,16 +37,25 @@ export interface UseLpmPrintReturn {
 /**
  * Hook principal d'impression à utiliser dans vos pages Next.js
  * (Caisse/Vente, Facturation, Commandes, Étiquettes, Inventaire...).
+ * Fonctionne à la fois dans Chrome/Edge (agent HTTP local) et dans la fenêtre LogaPrint.
  * Sans mismatch d'hydratation SSR.
  */
 export function useLpmPrint(): UseLpmPrintReturn {
-  const [mode, setMode] = useState<'desktop' | 'browser'>('browser');
+  const [transportMode, setTransportMode] = useState<LogaPrintTransportMode>('browser-fallback');
   const [isPrinting, setIsPrinting] = useState(false);
   const [lastResult, setLastResult] = useState<PrintResult | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
 
   useEffect(() => {
-    setMode(isDesktopPrintAvailable() ? 'desktop' : 'browser');
+    let mounted = true;
+    void printerService.checkAvailability(false).then((info) => {
+      if (mounted) {
+        setTransportMode(info.mode);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const runJob = useCallback(async (job: () => Promise<PrintResult>): Promise<PrintResult> => {
@@ -73,8 +85,8 @@ export function useLpmPrint(): UseLpmPrintReturn {
   }, []);
 
   const printReceiptHtml = useCallback(
-    (html: string, options?: PrintHtmlOptions) =>
-      runJob(() => printerService.printReceiptHtml(html, options)),
+    (htmlOrPages: string | string[], options?: PrintHtmlOptions) =>
+      runJob(() => printerService.printReceiptHtml(htmlOrPages, options)),
     [runJob],
   );
 
@@ -108,7 +120,8 @@ export function useLpmPrint(): UseLpmPrintReturn {
   const clearError = useCallback(() => setLastError(null), []);
 
   return {
-    mode,
+    mode: transportMode === 'browser-fallback' ? 'browser' : 'desktop',
+    transportMode,
     isPrinting,
     lastResult,
     lastError,
@@ -123,6 +136,7 @@ export function useLpmPrint(): UseLpmPrintReturn {
 
 export interface UseWorkstationPrintersReturn {
   isDesktop: boolean;
+  transportMode: LogaPrintTransportMode;
   isLoading: boolean;
   state: WorkstationPrinterState | null;
   error: string | null;
@@ -134,24 +148,24 @@ export interface UseWorkstationPrintersReturn {
 
 /**
  * Hook de gestion des imprimantes du poste physique courant
- * (utilisé par PrinterSettingsModal et PrinterStatusBadge).
+ * (fonctionne aussi bien dans Chrome/Edge avec l'agent local que dans Electron).
  */
 export function useWorkstationPrinters(): UseWorkstationPrintersReturn {
-  const [isDesktop, setIsDesktop] = useState(false);
+  const [transportMode, setTransportMode] = useState<LogaPrintTransportMode>('browser-fallback');
   const [isLoading, setIsLoading] = useState(false);
   const [state, setState] = useState<WorkstationPrinterState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async (forceRefresh = false) => {
-    if (!isDesktopPrintAvailable()) {
-      setIsDesktop(false);
-      setState(null);
-      return;
-    }
-    setIsDesktop(true);
     setIsLoading(true);
     setError(null);
     try {
+      const availability = await printerService.checkAvailability(forceRefresh);
+      setTransportMode(availability.mode);
+      if (!availability.available) {
+        setState(null);
+        return;
+      }
       const next = await printerService.getWorkstationState(forceRefresh);
       setState(next);
     } catch (err) {
@@ -190,7 +204,8 @@ export function useWorkstationPrinters(): UseWorkstationPrintersReturn {
   }, []);
 
   return {
-    isDesktop,
+    isDesktop: transportMode !== 'browser-fallback',
+    transportMode,
     isLoading,
     state,
     error,

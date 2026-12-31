@@ -23,26 +23,26 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 28px;
+      padding: 24px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
       background: var(--bg);
       color: var(--text);
     }
     .container {
-      max-width: 880px;
+      max-width: 900px;
       margin: 0 auto;
       display: grid;
-      gap: 20px;
+      gap: 18px;
     }
     .card {
       background: var(--card);
       border: 1px solid #e2e8f0;
       border-radius: 12px;
-      padding: 22px 24px;
+      padding: 20px 24px;
       box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
     }
     h1 { margin: 0 0 6px; font-size: 22px; color: var(--primary); }
-    h2 { margin: 0 0 12px; font-size: 16px; }
+    h2 { margin: 0 0 8px; font-size: 16px; }
     p.sub { margin: 0; color: var(--muted); font-size: 13.5px; }
     .alert {
       padding: 10px 14px;
@@ -62,7 +62,7 @@
       margin-top: 12px;
       flex-wrap: wrap;
     }
-    input[type="text"], select {
+    input[type="text"], select, textarea {
       flex: 1;
       min-width: 240px;
       padding: 10px 12px;
@@ -70,6 +70,14 @@
       border-radius: 8px;
       font-size: 14px;
       background: #fff;
+      font-family: inherit;
+    }
+    textarea {
+      width: 100%;
+      min-height: 68px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
     }
     button {
       padding: 10px 16px;
@@ -115,6 +123,26 @@
     .badge.manual { background: #dbeafe; color: #1e40af; }
     .badge.none { background: #fee2e2; color: #991b1b; }
     .meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      margin-top: 10px;
+    }
+    .checkbox-row input { width: 16px; height: 16px; }
+    .pill-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--ok-bg);
+      color: var(--ok-text);
+      border: 1px solid #a7f3d0;
+    }
   </style>
 </head>
 <body>
@@ -124,31 +152,24 @@
         <div>
           <h1 id="pageHeading">LogaPrint — Configuration du poste</h1>
           <p class="sub" id="workstationMeta">Chargement des informations du poste…</p>
+          <p class="meta" id="storageMeta"></p>
         </div>
-        <button class="secondary" id="btnOpenLogs">Ouvrir les logs</button>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <span class="pill-status" id="agentPill">Agent local…</span>
+          <button class="secondary" id="btnOpenLogs">Ouvrir les logs</button>
+        </div>
       </div>
       <div id="bannerAlert" class="alert"></div>
     </div>
 
     <div class="card">
-      <h2>1. Adresse du serveur web applicatif (LAN)</h2>
-      <p class="sub">Exemple : <code>http://192.168.1.50</code>, <code>http://192.168.1.50:3000</code> ou <code>http://localhost:4200</code></p>
-      <div class="row">
-        <input id="serverUrlInput" type="text" placeholder="http://192.168.1.50" />
-        <button class="secondary" id="btnTestServer">Tester la connexion</button>
-        <button class="primary" id="btnSaveLaunch">Enregistrer et ouvrir</button>
-      </div>
-      <div id="serverAlert" class="alert"></div>
-    </div>
-
-    <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div>
-          <h2 style="margin-bottom:4px;">2. Imprimantes de ce poste physique</h2>
-          <p class="sub">Réglages stockés sur cet ordinateur (indépendants de l'utilisateur connecté).</p>
+          <h2 style="margin-bottom:4px;">1. Imprimantes de ce poste physique</h2>
+          <p class="sub">Réglages partagés sur cet ordinateur (indépendants de l'utilisateur connecté).</p>
         </div>
         <div style="display:flex; gap:8px;">
-          <button class="secondary" id="btnRefreshPrinters">Rafraîchir</button>
+          <button class="secondary" id="btnRefreshPrinters">Rafraîchir USB</button>
           <button class="secondary" id="btnResetPrinters">Tout remettre en Auto</button>
         </div>
       </div>
@@ -157,13 +178,54 @@
       <div id="printerAlert" class="alert"></div>
       <div id="formatsContainer" class="format-grid"></div>
     </div>
+
+    <div class="card">
+      <h2>2. Service d’arrière-plan pour Chrome / Edge (recommandé)</h2>
+      <p class="sub">
+        Laissez vos utilisateurs dans <strong>Chrome ou Edge</strong> (onglets, Keycloak, favoris) : LogaPrint reste actif
+        dans la barre des tâches et traite les impressions en arrière-plan sur <code id="agentUrlCode">http://127.0.0.1:17022</code>.
+      </p>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="chkOpenAtLogin" />
+        <span>Démarrer automatiquement en arrière-plan à l’ouverture de session Windows / macOS</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="chkAllowPrivateLan" />
+        <span>Autoriser les applications du réseau local privé (LAN <code>192.168.x.x</code>, <code>10.x.x.x</code>, <code>localhost</code>) — bloque toujours Internet</span>
+      </label>
+
+      <div style="margin-top:12px;">
+        <div class="meta" style="margin-bottom:4px;">Origines explicitement autorisées (1 par ligne, optionnel — ex. <code>http://192.168.1.50:3022</code>) :</div>
+        <textarea id="allowedOriginsInput" placeholder="http://192.168.1.50:3022&#10;http://192.168.1.50:4200"></textarea>
+      </div>
+
+      <div class="row">
+        <button class="primary" id="btnSaveAgent">Enregistrer les réglages de l’agent</button>
+      </div>
+      <div id="agentAlert" class="alert"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. Mode fenêtre dédiée (optionnel)</h2>
+      <p class="sub">
+        Facultatif si vous utilisez Chrome / Edge. Renseignez une URL uniquement si vous souhaitez ouvrir l’application dans cette fenêtre (ex. <code>http://192.168.1.50:3022</code> pour Loga Pharma ou <code>http://localhost:4200</code> pour Swap Sacko).
+      </p>
+      <div class="row">
+        <input id="serverUrlInput" type="text" placeholder="http://192.168.1.50:3022" />
+        <button class="secondary" id="btnTestServer">Tester la connexion</button>
+        <button class="primary" id="btnSaveLaunch">Enregistrer et ouvrir</button>
+      </div>
+      <div id="serverAlert" class="alert"></div>
+    </div>
   </div>
 
   <script>
     const FORMAT_META = [
-      { key: 'THERMAL_80', label: 'Tickets thermiques (80 mm / 58 mm)', desc: 'Tickets de caisse, reçus thermiques, tickets X/Z' },
+      { key: 'THERMAL_80', label: 'Tickets thermiques (80 mm / 58 mm)', desc: 'Tickets de caisse, multi-souches assurance, reçus thermiques, tickets X/Z' },
       { key: 'A4', label: 'Documents A4', desc: 'Factures, bordereaux, états, inventaires, planches étiquettes A4 (4×10)' },
-      { key: 'LABEL_ROLL', label: 'Étiqueteuse (50×30 mm)', desc: 'Rouleau d’étiquettes code-barres / QR' },
+      { key: 'LABEL_ROLL', label: 'Étiqueteuse (50×30 mm)', desc: 'Rouleau d’étiquettes code-barres / QR (échelle 1:1)' },
     ];
 
     const printerApi = window.logaPrint || window.lpmPrinter;
@@ -218,7 +280,6 @@
         const item = document.createElement('div');
         item.className = 'format-item';
 
-        // Header
         const header = document.createElement('div');
         header.className = 'format-header';
 
@@ -236,7 +297,6 @@
         header.appendChild(createSourceBadge(res.source));
         item.appendChild(header);
 
-        // Controls row
         const row = document.createElement('div');
         row.className = 'row';
         row.style.marginTop = '8px';
@@ -321,28 +381,66 @@
       }
     }
 
-    async function init() {
-      const cfg = await window.lpmSetup.getServerConfig();
+    function applyConfigToUi(cfg) {
       const appTitle = cfg.appTitle || 'LogaPrint';
       document.title = `${appTitle} — Configuration du poste`;
       document.getElementById('pageHeading').textContent = `${appTitle} — Configuration du poste`;
       document.getElementById('workstationMeta').textContent =
-        `Poste physique : ${cfg.workstationName} · Lanceur v${cfg.appVersion}`;
+        `Poste physique : ${cfg.workstationName} · LogaPrint v${cfg.appVersion}`;
+      const scopeLabel =
+        cfg.storageScope === 'machine'
+          ? 'Partagé pour tous les comptes Windows du poste'
+          : cfg.storageScope === 'custom'
+            ? 'Stockage personnalisé'
+            : 'Stockage session utilisateur';
+      document.getElementById('storageMeta').textContent = `${scopeLabel} (${cfg.configPath})`;
+      document.getElementById('agentUrlCode').textContent = cfg.agentUrl;
+      document.getElementById('agentPill').textContent = cfg.agentRunning
+        ? `● Agent actif (${cfg.agentUrl})`
+        : '● Agent arrêté';
       document.getElementById('serverUrlInput').value = cfg.serverUrl || '';
+      document.getElementById('chkOpenAtLogin').checked = Boolean(cfg.openAtLogin);
+      document.getElementById('chkAllowPrivateLan').checked = Boolean(cfg.allowPrivateLanOrigins);
+      document.getElementById('allowedOriginsInput').value = (cfg.allowedOrigins || []).join('\n');
+    }
+
+    async function init() {
+      const cfg = await window.lpmSetup.getServerConfig();
+      applyConfigToUi(cfg);
 
       const params = new URLSearchParams(window.location.search);
       const reason = params.get('reason');
       const banner = document.getElementById('bannerAlert');
       if (reason === 'unreachable') {
-        showAlert(banner, 'err', `Le serveur ${appTitle} est actuellement injoignable. Vérifiez le réseau local ou l’adresse IP ci-dessous.`);
+        showAlert(banner, 'err', 'Le serveur applicatif configuré est injoignable. L’agent local reste actif pour Chrome / Edge.');
       } else if (reason === 'first_run') {
-        showAlert(banner, 'warn', `Premier démarrage sur ce poste : renseignez l’adresse IP du serveur ${appTitle}.`);
+        showAlert(banner, 'ok', 'LogaPrint est prêt en arrière-plan pour Chrome / Edge ! Vérifiez vos imprimantes ci-dessous ; vous pouvez ensuite fermer cette fenêtre (l’icône reste dans la barre des tâches).');
       }
 
       const printerState = await printerApi.getState({ forceRefresh: true });
       renderPrinters(printerState);
 
       const serverAlert = document.getElementById('serverAlert');
+      const agentAlert = document.getElementById('agentAlert');
+
+      document.getElementById('btnSaveAgent').addEventListener('click', async () => {
+        const rawOrigins = document
+          .getElementById('allowedOriginsInput')
+          .value.split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const res = await window.lpmSetup.saveAgentSettings({
+          allowedOrigins: rawOrigins,
+          allowPrivateLanOrigins: document.getElementById('chkAllowPrivateLan').checked,
+          openAtLogin: document.getElementById('chkOpenAtLogin').checked,
+        });
+        if (res.ok && res.config) {
+          applyConfigToUi(res.config);
+          showAlert(agentAlert, 'ok', 'Paramètres de l’agent local enregistrés.');
+        } else {
+          showAlert(agentAlert, 'err', res.error || 'Échec de l’enregistrement.');
+        }
+      });
 
       document.getElementById('btnTestServer').addEventListener('click', async () => {
         const val = document.getElementById('serverUrlInput').value;
@@ -360,6 +458,8 @@
         const res = await window.lpmSetup.saveServerUrlAndLaunch(val);
         if (!res.ok) {
           showAlert(serverAlert, 'err', res.error || 'Adresse invalide.');
+        } else if (!val.trim()) {
+          showAlert(serverAlert, 'ok', 'Mode fenêtre désactivé : LogaPrint fonctionne uniquement en agent arrière-plan.');
         }
       });
 

@@ -91,7 +91,14 @@ export interface PrintPdfOptions {
    * - 'shrink'  : réduit uniquement si le document dépasse
    */
   scale?: 'noscale' | 'fit' | 'shrink';
-  /** Mode paysage */
+  /**
+   * Orientation explicite :
+   * - 'auto' (défaut) : respecte la MediaBox native du PDF (évite la double rotation SumatraPDF)
+   * - 'portrait'      : force le portrait
+   * - 'landscape'     : force le paysage
+   */
+  orientation?: 'auto' | 'portrait' | 'landscape';
+  /** @deprecated Préférez `orientation`. Ignoré si le PDF est déjà nativement en paysage. */
   landscape?: boolean;
   /** Nombre d'exemplaires (défaut : 1) */
   copies?: number;
@@ -104,6 +111,8 @@ export interface PrintPdfOptions {
 export interface PrintHtmlRequest {
   format: PrintFormat;
   html: string;
+  /** Optionnel : lot de souches/tickets HTML distincts (imprimés séquentiellement avec découpe propre) */
+  htmlPages?: string[];
   options?: PrintHtmlOptions;
 }
 
@@ -166,6 +175,20 @@ export interface ServerConfigState {
   appTitle: string;
   workstationName: string;
   appVersion: string;
+  localPort: number;
+  agentUrl: string;
+  agentRunning: boolean;
+  allowedOrigins: string[];
+  allowPrivateLanOrigins: boolean;
+  openAtLogin: boolean;
+  storageScope: 'machine' | 'user' | 'custom';
+  configPath: string;
+}
+
+export interface AgentSettingsUpdate {
+  allowedOrigins?: string[];
+  allowPrivateLanOrigins?: boolean;
+  openAtLogin?: boolean;
 }
 
 export interface ServerTestResult {
@@ -179,6 +202,7 @@ export interface LpmSetupBridge {
   getServerConfig(): Promise<ServerConfigState>;
   testServerUrl(rawUrl: string): Promise<ServerTestResult>;
   saveServerUrlAndLaunch(rawUrl: string): Promise<{ ok: boolean; error?: string }>;
+  saveAgentSettings(settings: AgentSettingsUpdate): Promise<{ ok: boolean; config?: ServerConfigState; error?: string }>;
   openLogsFolder(): Promise<{ ok: boolean; path?: string; error?: string }>;
 }
 
@@ -196,5 +220,6 @@ export const IPC_CHANNELS = {
   SETUP_GET_CONFIG: 'lpm:setup:get-config',
   SETUP_TEST_URL: 'lpm:setup:test-url',
   SETUP_SAVE_AND_LAUNCH: 'lpm:setup:save-and-launch',
+  SETUP_SAVE_AGENT_SETTINGS: 'lpm:setup:save-agent-settings',
   SETUP_OPEN_LOGS: 'lpm:setup:open-logs',
 } as const;

@@ -72,9 +72,37 @@ export interface PrintHtmlOptions {
     fallbackToBrowserOnError?: boolean;
 }
 
+export type LogaPrintTransportMode = 'electron-bridge' | 'local-http-agent' | 'browser-fallback';
+
+export interface LogaPrintClientConfig {
+    /** URL de l'agent local HTTP LogaPrint (défaut : 'http://127.0.0.1:17022') */
+    agentUrl?: string;
+    /** Active la détection automatique de l'agent local HTTP depuis Chrome / Edge (défaut : true) */
+    enableLocalHttpAgent?: boolean;
+    /** Timeout du ping /health en ms (défaut : 450) */
+    probeTimeoutMs?: number;
+    /** Timeout d'une requête d'impression HTTP en ms (défaut : 35000) */
+    requestTimeoutMs?: number;
+}
+
+export interface LogaPrintAvailability {
+    available: boolean;
+    mode: LogaPrintTransportMode;
+    version?: string;
+    agentUrl?: string;
+}
+
 export interface PrintPdfOptions {
     /** 'noscale' recommandé pour préserver les dimensions exactes en mm des étiquettes et A4 */
     scale?: 'noscale' | 'fit' | 'shrink';
+    /**
+     * Orientation explicite :
+     * - 'auto' (défaut) : respecte la MediaBox native du PDF (évite la double rotation SumatraPDF)
+     * - 'portrait'      : force le portrait
+     * - 'landscape'     : force le paysage
+     */
+    orientation?: 'auto' | 'portrait' | 'landscape';
+    /** @deprecated Préférez `orientation`. Ignoré si le PDF est déjà nativement en paysage. */
     landscape?: boolean;
     copies?: number;
     printerNameOverride?: string;
@@ -94,6 +122,8 @@ export interface PrintLabelPdfOptions extends PrintPdfOptions {
 export interface PrintHtmlRequest {
     format: PrintFormat;
     html: string;
+    /** Lot explicite de souches thermiques imprimées séquentiellement avec découpe propre */
+    htmlPages?: string[];
     options?: Pick<
         PrintHtmlOptions,
         'paperWidthMm' | 'thermalBottomFeedMm' | 'landscape' | 'copies' | 'printerNameOverride' | 'jobName'
@@ -105,7 +135,7 @@ export interface PrintPdfRequest {
     pdfBase64: string;
     options?: Pick<
         PrintPdfOptions,
-        'scale' | 'landscape' | 'copies' | 'printerNameOverride' | 'jobName'
+        'scale' | 'orientation' | 'landscape' | 'copies' | 'printerNameOverride' | 'jobName'
     >;
 }
 

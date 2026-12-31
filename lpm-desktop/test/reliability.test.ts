@@ -3,10 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { WorkstationConfigStore } from '../src/main/config-store';
+import { resolveWorkstationStorageDir, WorkstationConfigStore } from '../src/main/config-store';
+import { splitThermalHtmlIntoPages } from '../src/main/html-printer';
 import { AppLogger } from '../src/main/logger';
+import { buildSumatraPrintSettings, isPdfNativelyLandscape } from '../src/main/pdf-printer';
 import { PerPrinterPrintQueue } from '../src/main/print-queue';
-import { parseWindowsProbeJson, WINDOWS_PROBE_SCRIPT } from '../src/main/windows-printer-probe';
+import {
+  clearWindowsProbeCache,
+  computePrinterListSignature,
+  parseWindowsProbeJson,
+  shouldRefreshWindowsProbe,
+  WINDOWS_PROBE_SCRIPT,
+} from '../src/main/windows-printer-probe';
 
 test('PerPrinterPrintQueue exécute en FIFO par imprimante mais en parallèle sur 2 imprimantes distinctes', async () => {
   const queue = new PerPrinterPrintQueue();
@@ -100,5 +108,95 @@ test('WorkstationConfigStore charge appTitle depuis default-config.json avec rep
     assert.equal(seededStore.load().appTitle, 'Swap Sacko');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('splitThermalHtmlIntoPages découpe proprement les tickets multi-souches (.receipt-page-break)', () => {
+  const multiStubWithSeparator = `<!DOCTYPE html><html><head><style>.bold{font-weight:700}</style></head><body>
+    <div class="ticket">Souche Client — 5 000 F</div>
+    <div class="receipt-page-break"></div>
+    <div class="ticket">Souche Assurance — Prise en charge 80%</div>
+  </body></html>`;
+
+  const pages1 = splitThermalHtmlIntoPages(multiStubWithSeparator);
+  assert.equal(pages1.length, 2);
+  assert.match(pages1[0], /Souche Client/);
+  assert.doesNotMatch(pages1[0], /Souche Assurance/);
+  assert.match(pages1[0], /\.bold\{font-weight:700\}/);
+  assert.match(pages1[1], /Souche Assurance/);
+  assert.match(pages1[1], /data-logaprint-thermal-split/);
+
+  // Cas où receipt-page-break est posée directement sur le conteneur de la 2e souche
+  const multiStubWrapper = `<html><head><title>Vente</title></head><body>
+    <div class="stub">Ticket 1</div>
+    <div class="stub receipt-page-break">Ticket 2</div>
+    <div class="stub receipt-page-break">Ticket 3</div>
+  </body></html>`;
+  const pages2 = splitThermalHtmlIntoPages(multiStubWrapper);
+  assert.equal(pages2.length, 3);
+  assert.match(pages2[0], /Ticket 1/);
+  assert.match(pages2[1], /Ticket 2/);
+  assert.match(pages2[2], /Ticket 3/);
+
+  // Ticket simple sans saut de page -> inchangé
+  const single = '<html><body><div>Ticket unique</div></body></html>';
+  assert.deepEqual(splitThermalHtmlIntoPages(single), [single]);
+});
+
+test('isPdfNativelyLandscape et buildSumatraPrintSettings évitent la double rotation sur les PDF paysage', () => {
+  const landscapePdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Page /MediaBox [0 0 841.89 595.28] >>\nendobj');
+  const portraitPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Page /MediaBox [0 0 595.28 841.89] >>\nendobj');
+  const rotatedPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Page /MediaBox [0 0 595.28 841.89] /Rotate 90 >>\nendobj');
+
+  assert.equal(isPdfNativelyLandscape(landscapePdf), true);
+  assert.equal(isPdfNativelyLandscape(portraitPdf), false);
+  assert.equal(isPdfNativelyLandscape(rotatedPdf), true);
+
+  // PDF déjà paysage + legacy landscape: true -> NE PAS renvoyer 'landscape' (pas de double rotation !)
+  assert.equal(buildSumatraPrintSettings('A4', { landscape: true }, true), 'noscale');
+  // PDF portrait + legacy landscape: true -> renvoie 'landscape'
+  assert.equal(buildSumatraPrintSettings('A4', { landscape: true }, false), 'noscale,landscape');
+  // orientation: 'auto' explicite -> laisse SumatraPDF respecter la MediaBox
+  assert.equal(buildSumatraPrintSettings('A4', { orientation: 'auto', landscape: true }, false), 'noscale');
+  // orientation: 'landscape' explicite -> force landscape
+  assert.equal(buildSumatraPrintSettings('A4', { orientation: 'landscape' }, true), 'noscale,landscape');
+});
+
+test('computePrinterListSignature et shouldRefreshWindowsProbe évitent les relances inutiles', () => {
+  clearWindowsProbeCache();
+  assert.equal(
+    computePrinterListSignature(['HP LaserJet', 'EPSON TM-T20III']),
+    computePrinterListSignature(['epson tm-t20iii', '  HP LaserJet ']),
+  );
+  // Sans cache initial -> refresh requis
+  assert.equal(shouldRefreshWindowsProbe({ printerSignature: 'a|b' }), true);
+});
+
+test('resolveWorkstationStorageDir utilise PROGRAMDATA sous Windows et migre une ancienne config utilisateur', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'logaprint-storage-test-'));
+  try {
+    const fakeProgramData = path.join(tmpRoot, 'ProgramData');
+    const fakeUserData = path.join(tmpRoot, 'AppData');
+    fs.mkdirSync(fakeProgramData, { recursive: true });
+    fs.mkdirSync(fakeUserData, { recursive: true });
+
+    const legacyCfg = path.join(fakeUserData, 'workstation-config.json');
+    fs.writeFileSync(legacyCfg, JSON.stringify({ serverUrl: 'http://192.168.1.50:3022' }), 'utf8');
+
+    const resolved = resolveWorkstationStorageDir({
+      platform: 'win32',
+      env: { PROGRAMDATA: fakeProgramData },
+      userDataDir: fakeUserData,
+    });
+
+    assert.equal(resolved.scope, 'machine');
+    assert.equal(resolved.storageDir, path.join(fakeProgramData, 'LogaPrint'));
+    // La config existante a bien été migrée automatiquement vers ProgramData
+    const migrated = JSON.parse(
+      fs.readFileSync(path.join(resolved.storageDir, 'workstation-config.json'), 'utf8'),
+    );
+    assert.equal(migrated.serverUrl, 'http://192.168.1.50:3022');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

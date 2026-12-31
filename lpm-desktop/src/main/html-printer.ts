@@ -37,9 +37,79 @@ export function computeThermalPageSizeMicrons(
   };
 }
 
+/**
+ * Détecte et découpe un document HTML thermique multi-souches (ex. ventes assurance LPM
+ * utilisant `.receipt-page-break` ou `data-receipt-page-break`) en documents HTML distincts
+ * tout en préservant l'en-tête `<head>` et les balises de styles.
+ *
+ * Chaque souche est ensuite imprimée individuellement avec sa propre hauteur calculée
+ * en microns, garantissant une découpe massicot propre sans gaspillage de papier thermique.
+ */
+export function splitThermalHtmlIntoPages(html: string): string[] {
+  if (!html || !html.trim()) return [];
+
+  // Repère les séparateurs explicites de saut de page thermique :
+  //  - <div class="receipt-page-break"></div> (ou avec contenu interne)
+  //  - <div data-receipt-page-break ...></div>
+  //  - <hr class="receipt-page-break" />
+  //  - balise portant `class="... receipt-page-break ..."` (ex. wrapper de la 2e souche)
+  const hasBreakMarker =
+    /\breceipt-page-break\b/i.test(html) || /\bdata-receipt-page-break\b/i.test(html);
+  if (!hasBreakMarker) {
+    return [html];
+  }
+
+  // Extrait le préfixe avant <body>, le contenu interne du <body> et le suffixe après </body>
+  const bodyMatch = html.match(/^([\s\S]*?<body\b[^>]*>)([\s\S]*?)(<\/body>[\s\S]*)$/i);
+  const prefix = bodyMatch ? bodyMatch[1] : '';
+  const bodyContent = bodyMatch ? bodyMatch[2] : html;
+  const suffix = bodyMatch ? bodyMatch[3] : '';
+
+  // Cas 1 : balise séparatrice vide/auto-fermante (ex. <div class="receipt-page-break"></div> ou <hr class="receipt-page-break">)
+  const emptyBreakRegex =
+    /<(?:div|hr|p|span)\b[^>]*(?:class\s*=\s*["'][^"']*\breceipt-page-break\b[^"']*["']|data-receipt-page-break\b[^>]*)\s*(?:\/>|>\s*<\/(?:div|p|span)>)/gi;
+
+  let chunks: string[] = [];
+  if (emptyBreakRegex.test(bodyContent)) {
+    emptyBreakRegex.lastIndex = 0;
+    chunks = bodyContent.split(emptyBreakRegex);
+  } else {
+    // Cas 2 : la classe `receipt-page-break` est posée sur le conteneur ouvrant de la souche suivante
+    // ex. <div class="receipt">Souche 1</div><div class="receipt receipt-page-break">Souche 2</div>
+    const wrapperBreakRegex =
+      /(?=<[a-z][a-z0-9]*\b[^>]*(?:class\s*=\s*["'][^"']*\breceipt-page-break\b[^"']*["']|data-receipt-page-break\b[^>]*))/gi;
+    chunks = bodyContent.split(wrapperBreakRegex);
+  }
+
+  const cleanedChunks = chunks
+    .map((chunk) =>
+      chunk
+        // Supprime la classe receipt-page-break sur le fragment isolé pour éviter un saut blanc initial
+        .replace(/\breceipt-page-break\b/gi, '')
+        .replace(/\bdata-receipt-page-break(?:=["'][^"']*["'])?/gi, '')
+        .trim(),
+    )
+    .filter((chunk) => chunk.replace(/<[^>]*>/g, '').trim().length > 0 || /<(?:img|svg|canvas)\b/i.test(chunk));
+
+  if (cleanedChunks.length <= 1) {
+    return [html];
+  }
+
+  // Désactive tout `page-break-before: always` résiduel sur le fragment individuel
+  const breakNeutralizer =
+    '<style data-logaprint-thermal-split>*{page-break-before:auto!important;break-before:auto!important;}</style>';
+  const safePrefix = /<\/head>/i.test(prefix)
+    ? prefix.replace(/<\/head>/i, `${breakNeutralizer}</head>`)
+    : `${breakNeutralizer}${prefix}`;
+
+  return cleanedChunks.map((chunk) => `${safePrefix}${chunk}${suffix}`);
+}
+
 export interface SilentHtmlPrintParams {
   format: PrintFormat;
   html: string;
+  /** Optionnel : lot de souches/documents HTML distincts imprimés séquentiellement */
+  htmlPages?: string[];
   printerName: string;
   selectionSource: PrinterSelectionSource;
   options?: PrintHtmlOptions;
@@ -174,23 +244,15 @@ export async function printCurrentWebContentsSilently(
   }
 }
 
-/**
- * Imprime du HTML silencieusement via une BrowserWindow Chromium cachée.
- * Utilise un fichier temporaire (au lieu d'une data: URL) pour supporter des
- * documents volumineux (inventaires A4, logos SVG/base64, tableaux longs).
- */
-export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<PrintResult> {
+async function printSingleHtmlDocument(params: {
+  format: PrintFormat;
+  html: string;
+  printerName: string;
+  selectionSource: PrinterSelectionSource;
+  options?: PrintHtmlOptions;
+}): Promise<PrintResult> {
   const startedAt = Date.now();
   const { format, html, printerName, selectionSource, options } = params;
-
-  if (!html || typeof html !== 'string' || !html.trim()) {
-    return {
-      success: false,
-      format,
-      errorCode: 'INVALID_PAYLOAD',
-      errorMessage: 'Le contenu HTML à imprimer est vide.',
-    };
-  }
 
   const tmpFile = path.join(
     os.tmpdir(),
@@ -352,4 +414,57 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
     }
     await fs.unlink(tmpFile).catch(() => undefined);
   }
+}
+
+/**
+ * Imprime du HTML silencieusement via une BrowserWindow Chromium cachée.
+ * Supporte :
+ * - un document unique (`html`),
+ * - un lot explicite de souches (`htmlPages`),
+ * - ou le découpage automatique des tickets thermiques multi-souches (`.receipt-page-break`).
+ */
+export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<PrintResult> {
+  const startedAt = Date.now();
+  const { format, html, htmlPages, printerName, selectionSource, options } = params;
+
+  let pages: string[] = [];
+  if (Array.isArray(htmlPages) && htmlPages.length > 0) {
+    pages = htmlPages.filter((p) => typeof p === 'string' && p.trim().length > 0);
+  } else if (typeof html === 'string' && html.trim().length > 0) {
+    pages = format === 'THERMAL_80' ? splitThermalHtmlIntoPages(html) : [html];
+  }
+
+  if (pages.length === 0) {
+    return {
+      success: false,
+      format,
+      errorCode: 'INVALID_PAYLOAD',
+      errorMessage: 'Le contenu HTML à imprimer est vide.',
+    };
+  }
+
+  for (let i = 0; i < pages.length; i++) {
+    const res = await printSingleHtmlDocument({
+      format,
+      html: pages[i],
+      printerName,
+      selectionSource,
+      options,
+    });
+    if (!res.success) {
+      return {
+        ...res,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  return {
+    success: true,
+    format,
+    printerUsed: printerName,
+    selectionSource,
+    engine: 'electron-html',
+    durationMs: Date.now() - startedAt,
+  };
 }

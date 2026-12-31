@@ -29,13 +29,19 @@ export class PrinterStatusBadgeComponent implements OnInit, OnDestroy {
     }
 
     ngOnInit(): void {
+        this.lpmPrinter.transportMode$
+            .pipe(takeUntil(this.destroy$))
+            .subscribe((mode) => {
+                this.isDesktop = mode !== 'browser-fallback';
+            });
+
         this.lpmPrinter.state$
             .pipe(takeUntil(this.destroy$))
             .subscribe((state) => {
                 this.state = state;
             });
 
-        if (this.isDesktop && !this.state) {
+        if (!this.state) {
             void this.lpmPrinter.refreshState(false);
         }
     }

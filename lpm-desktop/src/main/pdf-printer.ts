@@ -25,6 +25,9 @@ export function detectPdfEngine(): PdfEngineInfo {
   if (process.platform === 'win32') {
     const candidates: string[] = [];
 
+    if (process.env.LOGAPRINT_SUMATRA_PATH) {
+      candidates.push(process.env.LOGAPRINT_SUMATRA_PATH);
+    }
     if (process.env.LPM_SUMATRA_PATH) {
       candidates.push(process.env.LPM_SUMATRA_PATH);
     }
@@ -47,13 +50,66 @@ export function detectPdfEngine(): PdfEngineInfo {
   return { engine: 'cups-lp', ready: true, binaryPath: 'lp' };
 }
 
-export function buildSumatraPrintSettings(format: PrintFormat, options?: PrintPdfOptions): string {
+/**
+ * Inspecte la première `/MediaBox [x1 y1 x2 y2]` (et `/Rotate`) du buffer PDF
+ * pour détecter si le PDF est déjà nativement en paysage (ex. `@react-pdf/renderer`
+ * avec `<Page orientation="landscape">`).
+ * Permet d'éviter la double rotation lors de l'envoi à SumatraPDF sous Windows.
+ */
+export function isPdfNativelyLandscape(pdfBuffer: Buffer): boolean {
+  // Les dictionnaires de page sont typiquement dans les premiers ou derniers 256 Ko
+  const sampleHead = pdfBuffer.subarray(0, Math.min(pdfBuffer.length, 262_144)).toString('latin1');
+  const sampleTail =
+    pdfBuffer.length > 262_144
+      ? pdfBuffer.subarray(Math.max(0, pdfBuffer.length - 131_072)).toString('latin1')
+      : '';
+  const text = `${sampleHead}\n${sampleTail}`;
+
+  const match = text.match(
+    /\/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]/,
+  );
+  if (!match) {
+    return false;
+  }
+
+  const width = Math.abs(Number(match[3]) - Number(match[1]));
+  const height = Math.abs(Number(match[4]) - Number(match[2]));
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return false;
+  }
+
+  // Vérifie si un /Rotate 90 ou 270 inverse largeur et hauteur à proximité
+  const rotateMatch = text.match(/\/Rotate\s+(90|270)\b/);
+  const effectiveWidth = rotateMatch ? height : width;
+  const effectiveHeight = rotateMatch ? width : height;
+
+  return effectiveWidth > effectiveHeight;
+}
+
+/**
+ * Construit les paramètres `-print-settings` de SumatraPDF.
+ * - Par défaut (`orientation: 'auto'`), SumatraPDF respecte l'orientation native de la
+ *   `MediaBox` du PDF (aucune double rotation sur les PDF `@react-pdf/renderer` paysage).
+ * - Si l'appelant passe `orientation: 'landscape'` ou `'portrait'`, force explicitement.
+ * - Si l'appelant legacy passe `landscape: true` (sans `orientation`), n'ajoute `landscape`
+ *   que si le PDF n'est PAS déjà nativement paysage (`pdfNativelyLandscape === false`).
+ */
+export function buildSumatraPrintSettings(
+  format: PrintFormat,
+  options?: PrintPdfOptions,
+  pdfNativelyLandscape = false,
+): string {
   const parts: string[] = [];
   // Par défaut 'noscale' pour préserver les dimensions exactes en mm (@react-pdf/renderer)
   const scale = options?.scale ?? 'noscale';
   parts.push(scale);
 
-  if (options?.landscape) {
+  const explicitOrientation = options?.orientation;
+  if (explicitOrientation === 'landscape') {
+    parts.push('landscape');
+  } else if (explicitOrientation === 'portrait') {
+    parts.push('portrait');
+  } else if (explicitOrientation !== 'auto' && options?.landscape && !pdfNativelyLandscape) {
     parts.push('landscape');
   }
 
@@ -62,7 +118,6 @@ export function buildSumatraPrintSettings(format: PrintFormat, options?: PrintPd
     parts.push(`${copies}x`);
   }
 
-  // Indice utile si un jour on veut différencier A4 vs étiquettes
   void format;
   return parts.join(',');
 }
@@ -106,6 +161,8 @@ export async function printPdfSilently(params: SilentPdfPrintParams): Promise<Pr
     };
   }
 
+  const nativelyLandscape = isPdfNativelyLandscape(pdfBuffer);
+
   const tmpPdf = path.join(
     os.tmpdir(),
     `lpm-pdf-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`,
@@ -117,7 +174,7 @@ export async function printPdfSilently(params: SilentPdfPrintParams): Promise<Pr
     await fsPromises.writeFile(tmpPdf, pdfBuffer);
 
     if (engineInfo.engine === 'sumatrapdf' && engineInfo.binaryPath) {
-      const settings = buildSumatraPrintSettings(format, options);
+      const settings = buildSumatraPrintSettings(format, options, nativelyLandscape);
       await execFileAsync(
         engineInfo.binaryPath,
         ['-silent', '-print-to', printerName, '-print-settings', settings, tmpPdf],
@@ -146,7 +203,10 @@ export async function printPdfSilently(params: SilentPdfPrintParams): Promise<Pr
       if (options?.scale === 'fit') {
         args.push('-o', 'fit-to-page');
       }
-      if (options?.landscape) {
+      if (
+        options?.orientation === 'landscape' ||
+        (options?.orientation !== 'auto' && options?.orientation !== 'portrait' && options?.landscape && !nativelyLandscape)
+      ) {
         args.push('-o', 'landscape');
       }
       args.push(tmpPdf);
@@ -164,7 +224,15 @@ export async function printPdfSilently(params: SilentPdfPrintParams): Promise<Pr
     }
 
     // Secours sous Windows si SumatraPDF.exe n'a pas encore été téléchargé
-    return await printPdfViaElectronFallback(tmpPdf, format, printerName, selectionSource, options, startedAt);
+    return await printPdfViaElectronFallback(
+      tmpPdf,
+      format,
+      printerName,
+      selectionSource,
+      options,
+      nativelyLandscape,
+      startedAt,
+    );
   } catch (err) {
     return {
       success: false,
@@ -188,6 +256,7 @@ async function printPdfViaElectronFallback(
   printerName: string,
   selectionSource: PrinterSelectionSource,
   options: PrintPdfOptions | undefined,
+  nativelyLandscape: boolean,
   startedAt: number,
 ): Promise<PrintResult> {
   let win: BrowserWindow | null = null;
@@ -209,12 +278,16 @@ async function printPdfViaElectronFallback(
     await new Promise((res) => setTimeout(res, 900));
 
     const copies = Math.min(20, Math.max(1, Math.floor(options?.copies ?? 1)));
+    const forceLandscape =
+      options?.orientation === 'landscape' ||
+      (options?.orientation !== 'auto' && options?.orientation !== 'portrait' && Boolean(options?.landscape) && !nativelyLandscape);
+
     const printOptions: Electron.WebContentsPrintOptions = {
       silent: true,
       printBackground: true,
       deviceName: printerName,
       copies,
-      landscape: Boolean(options?.landscape),
+      landscape: forceLandscape,
       margins: format === 'LABEL_ROLL' ? { marginType: 'none' } : { marginType: 'default' },
       pageSize: format === 'LABEL_ROLL' ? { width: 50_000, height: 30_000 } : 'A4',
     };
