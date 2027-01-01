@@ -70,6 +70,7 @@ test('isPrivateLanHostname et isOriginAllowedForLocalAgent autorisent le LAN pri
 test('LocalPrintHttpServer gère CORS + Private Network Access, bloque les origines publiques et route les impressions', async () => {
   const htmlCalls: PrintHtmlRequest[] = [];
   const pdfCalls: PrintPdfRequest[] = [];
+  let prepareCalls = 0;
   const cfg = makeConfig();
 
   const server = new LocalPrintHttpServer({
@@ -91,6 +92,10 @@ test('LocalPrintHttpServer gère CORS + Private Network Access, bloque les origi
       return { success: true, format: req.format, printerUsed: 'HP LaserJet M404', engine: 'sumatrapdf' };
     },
     printTestPage: async (format) => ({ success: true, format, printerUsed: 'EPSON TM-T20III' }),
+    prepareReceiptPrint: () => {
+      prepareCalls += 1;
+      return 'started';
+    },
     openSetup: () => {},
   });
 
@@ -178,6 +183,21 @@ test('LocalPrintHttpServer gère CORS + Private Network Access, bloque les origi
     assert.equal(printPdfRes.status, 200);
     assert.equal(pdfCalls.length, 1);
     assert.equal(pdfCalls[0].options?.orientation, 'auto');
+
+    // 7. POST /api/v1/print/prepare réveille LogaPrint sans rien imprimer, et reste fermé à Internet
+    const prepare = (origin: string) =>
+      fetch(`${baseUrl}/api/v1/print/prepare`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+    const prepared = await prepare('http://192.168.1.50:3022');
+    assert.equal(prepared.status, 202);
+    assert.deepEqual(await prepared.json(), { ok: true, status: 'started' });
+    assert.equal((await prepare('https://malicious.example.com')).status, 403);
+    assert.equal(prepareCalls, 1);
+    assert.equal(htmlCalls.length, 1);
+    assert.equal(pdfCalls.length, 1);
   } finally {
     await server.stop();
   }

@@ -22,10 +22,7 @@ import {
 } from '../src/main/windows-thermal-printer';
 import { withTimeout } from '../src/main/with-timeout';
 import {
-  clearWindowsProbeCache,
-  computePrinterListSignature,
   parseWindowsProbeJson,
-  shouldRefreshWindowsProbe,
   WINDOWS_PROBE_SCRIPT,
 } from '../src/main/windows-printer-probe';
 
@@ -173,16 +170,6 @@ test('isPdfNativelyLandscape et buildSumatraPrintSettings évitent la double rot
   assert.equal(buildSumatraPrintSettings('A4', { orientation: 'auto', landscape: true }, false), 'noscale');
   // orientation: 'landscape' explicite -> force landscape
   assert.equal(buildSumatraPrintSettings('A4', { orientation: 'landscape' }, true), 'noscale,landscape');
-});
-
-test('computePrinterListSignature et shouldRefreshWindowsProbe évitent les relances inutiles', () => {
-  clearWindowsProbeCache();
-  assert.equal(
-    computePrinterListSignature(['HP LaserJet', 'EPSON TM-T20III']),
-    computePrinterListSignature(['epson tm-t20iii', '  HP LaserJet ']),
-  );
-  // Sans cache initial -> refresh requis
-  assert.equal(shouldRefreshWindowsProbe({ printerSignature: 'a|b' }), true);
 });
 
 test('resolveWorkstationStorageDir utilise PROGRAMDATA sous Windows et migre une ancienne config utilisateur', () => {

@@ -25,12 +25,18 @@ import {
   sanitizePort,
   WorkstationConfigStore,
 } from './config-store';
-import { printCurrentWebContentsSilently, printHtmlSilently } from './html-printer';
+import {
+  prepareThermalPrinting,
+  printCurrentWebContentsSilently,
+  printHtmlSilently,
+} from './html-printer';
 import { LocalPrintHttpServer } from './local-http-server';
 import { AppLogger } from './logger';
 import { detectPdfEngine, printPdfSilently } from './pdf-printer';
 import { PerPrinterPrintQueue } from './print-queue';
+import { PrintWaker } from './print-waker';
 import { RawElectronPrinter, resolveWorkstationPrinters } from './printer-classifier';
+import { StepTimer } from './step-timer';
 import { buildTestPageHtml } from './test-pages';
 import { warmUpThermalWindow } from './thermal-window-pool';
 import { clearWindowsProbeCache, probeWindowsPrinters } from './windows-printer-probe';
@@ -54,6 +60,19 @@ let storageScope: 'machine' | 'user' | 'custom' = 'user';
 let logger: AppLogger;
 let localHttpServer: LocalPrintHttpServer;
 const printQueue = new PerPrinterPrintQueue();
+const printWaker = new PrintWaker({
+  wake: async (timer) => {
+    const state = await getWorkstationPrinterState(false);
+    timer.mark('printerState');
+    const target = resolveTargetPrinter(state, 'THERMAL_80');
+    if ('error' in target) return;
+    await prepareThermalPrinting(target.printerName, timer);
+  },
+  logger: {
+    info: (message, meta) => logger.info(message, meta),
+    warn: (message, meta) => logger.warn(message, meta),
+  },
+});
 
 const ASSETS_DIR = path.resolve(__dirname, '../../assets');
 const SETUP_HTML_PATH = path.join(ASSETS_DIR, 'setup.html');
@@ -209,7 +228,8 @@ function resolveTargetPrinter(
   return { printerName: res.printerName, source: res.source };
 }
 
-function logPrintOutcome(kind: string, result: PrintResult): void {
+/** `totalMs` et `steps` comptent aussi l'attente avant l'impression, absente de `durationMs`. */
+function logPrintOutcome(kind: string, result: PrintResult, timer?: StepTimer): void {
   const meta = {
     kind,
     format: result.format,
@@ -218,6 +238,8 @@ function logPrintOutcome(kind: string, result: PrintResult): void {
     engine: result.engine,
     paper: result.paperUsed,
     durationMs: result.durationMs,
+    totalMs: timer?.totalMs(),
+    steps: timer?.steps(),
     errorCode: result.errorCode,
   };
   if (result.success) {
@@ -228,6 +250,7 @@ function logPrintOutcome(kind: string, result: PrintResult): void {
 }
 
 async function executeHtmlPrint(request: PrintHtmlRequest, sourceLabel: string): Promise<PrintResult> {
+  const timer = new StepTimer();
   if (!request || !isValidFormat(request.format)) {
     return {
       success: false,
@@ -252,7 +275,9 @@ async function executeHtmlPrint(request: PrintHtmlRequest, sourceLabel: string):
     };
   }
 
+  if (request.format === 'THERMAL_80') printWaker.noteActivity();
   const state = await getWorkstationPrinterState(false);
+  timer.mark('printerState');
   const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
   if ('error' in target) {
     logPrintOutcome(sourceLabel, target.error);
@@ -260,6 +285,7 @@ async function executeHtmlPrint(request: PrintHtmlRequest, sourceLabel: string):
   }
 
   const result = await printQueue.enqueueFor(target.printerName, async () => {
+    timer.mark('queue');
     return await printHtmlSilently({
       format: request.format,
       html: request.html,
@@ -267,13 +293,16 @@ async function executeHtmlPrint(request: PrintHtmlRequest, sourceLabel: string):
       printerName: target.printerName,
       selectionSource: target.source,
       options: request.options,
+      timer,
     });
   });
-  logPrintOutcome(sourceLabel, result);
+  if (request.format === 'THERMAL_80') printWaker.noteActivity();
+  logPrintOutcome(sourceLabel, result, timer);
   return result;
 }
 
 async function executePdfPrint(request: PrintPdfRequest, sourceLabel: string): Promise<PrintResult> {
+  const timer = new StepTimer();
   if (!request || !isValidFormat(request.format)) {
     return {
       success: false,
@@ -293,6 +322,7 @@ async function executePdfPrint(request: PrintPdfRequest, sourceLabel: string): P
   }
 
   const state = await getWorkstationPrinterState(false);
+  timer.mark('printerState');
   const target = resolveTargetPrinter(state, request.format, request.options?.printerNameOverride);
   if ('error' in target) {
     logPrintOutcome(sourceLabel, target.error);
@@ -300,6 +330,7 @@ async function executePdfPrint(request: PrintPdfRequest, sourceLabel: string): P
   }
 
   const result = await printQueue.enqueueFor(target.printerName, async () => {
+    timer.mark('queue');
     return await printPdfSilently({
       format: request.format,
       pdfBase64: request.pdfBase64,
@@ -308,7 +339,8 @@ async function executePdfPrint(request: PrintPdfRequest, sourceLabel: string): P
       options: request.options,
     });
   });
-  logPrintOutcome(sourceLabel, result);
+  timer.mark('print');
+  logPrintOutcome(sourceLabel, result, timer);
   return result;
 }
 
@@ -326,7 +358,9 @@ async function executeTestPrint(
     };
   }
 
+  const timer = new StepTimer();
   const state = await getWorkstationPrinterState(true);
+  timer.mark('printerState');
   const target = resolveTargetPrinter(state, format, printerNameOverride);
   if ('error' in target) {
     logPrintOutcome(sourceLabel, target.error);
@@ -340,14 +374,16 @@ async function executeTestPrint(
   });
 
   const result = await printQueue.enqueueFor(target.printerName, async () => {
+    timer.mark('queue');
     return await printHtmlSilently({
       format,
       html,
       printerName: target.printerName,
       selectionSource: target.source,
+      timer,
     });
   });
-  logPrintOutcome(sourceLabel, result);
+  logPrintOutcome(sourceLabel, result, timer);
   return result;
 }
 
@@ -729,6 +765,10 @@ function registerIpcHandlers(): void {
     return await executePdfPrint(request, 'ipc-pdf');
   });
 
+  ipcMain.handle(IPC_CHANNELS.PRINTER_PREPARE_RECEIPT, (event): void => {
+    if (isAuthorizedPrinterFrame(event.senderFrame)) printWaker.request();
+  });
+
   ipcMain.handle(
     IPC_CHANNELS.PRINTER_PRINT_TEST,
     async (event, format: PrintFormat, printerNameOverride?: string): Promise<PrintResult> => {
@@ -923,6 +963,7 @@ async function startLocalHttpAgent(): Promise<void> {
     printHtml: (request) => executeHtmlPrint(request, 'http-html'),
     printPdf: (request) => executePdfPrint(request, 'http-pdf'),
     printTestPage: (format, override) => executeTestPrint(format, override, 'http-test'),
+    prepareReceiptPrint: () => printWaker.request(),
     openSetup: () => openSetupScreen('manual'),
     logger,
   });

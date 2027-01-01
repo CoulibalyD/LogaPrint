@@ -170,6 +170,8 @@ export interface LpmPrinterBridge {
   printCurrentPage?(request?: PrintCurrentPageRequest): Promise<PrintResult>;
   printPdf(request: PrintPdfRequest): Promise<PrintResult>;
   printTestPage(format: PrintFormat, printerNameOverride?: string): Promise<PrintResult>;
+  /** Réveille LogaPrint à l'affichage d'un ticket, avant l'impression. N'imprime rien. */
+  prepareReceiptPrint?(): Promise<void>;
   openServerSetup(): Promise<void>;
 }
 
@@ -219,6 +221,7 @@ export const IPC_CHANNELS = {
   PRINTER_PRINT_CURRENT_PAGE: 'lpm:printer:print-current-page',
   PRINTER_PRINT_PDF: 'lpm:printer:print-pdf',
   PRINTER_PRINT_TEST: 'lpm:printer:print-test',
+  PRINTER_PREPARE_RECEIPT: 'lpm:printer:prepare-receipt',
   PRINTER_OPEN_SETUP: 'lpm:printer:open-setup',
   SETUP_GET_CONFIG: 'lpm:setup:get-config',
   SETUP_TEST_URL: 'lpm:setup:test-url',

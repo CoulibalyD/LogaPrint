@@ -10,6 +10,7 @@ import {
 } from '../shared/types';
 import { extractOrigin, WorkstationConfigData } from './config-store';
 import { AppLogger } from './logger';
+import type { WakeStatus } from './print-waker';
 
 const MAX_JSON_BODY_BYTES = 75 * 1024 * 1024; // ~50 Mo PDF base64 + JSON envelope
 
@@ -109,6 +110,8 @@ export interface LocalPrintHttpServerDeps {
   printHtml: (request: PrintHtmlRequest) => Promise<PrintResult>;
   printPdf: (request: PrintPdfRequest) => Promise<PrintResult>;
   printTestPage: (format: PrintFormat, printerNameOverride?: string) => Promise<PrintResult>;
+  /** Lance le réveil en arrière-plan et répond aussitôt. N'imprime rien. */
+  prepareReceiptPrint: () => WakeStatus;
   openSetup: () => void;
   logger?: Pick<AppLogger, 'info' | 'warn' | 'error'>;
 }
@@ -394,6 +397,13 @@ export class LocalPrintHttpServer {
           typeof body.printerNameOverride === 'string' ? body.printerNameOverride : undefined;
         const result = await this.deps.printTestPage(body.format, override);
         sendJson(res, result.success ? 200 : 422, result);
+        return;
+      }
+
+      // --- POST /api/v1/print/prepare ---
+      if (method === 'POST' && pathname === '/api/v1/print/prepare') {
+        await readJsonBody(req);
+        sendJson(res, 202, { ok: true, status: this.deps.prepareReceiptPrint() });
         return;
       }
 

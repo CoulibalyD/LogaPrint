@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { detectPdfEngine } from './pdf-printer';
+import { SlowLookup } from './slow-lookup';
+import type { StepTimer } from './step-timer';
 import { withTimeout } from './with-timeout';
 
 const execFileAsync = promisify(execFile);
@@ -104,11 +106,10 @@ export function buildWindowsThermalPrintSettings(plan: WindowsThermalPagePlan, c
   return parts.join(',');
 }
 
-const formsCache = new Map<string, { at: number; forms: WindowsPaperForm[] }>();
-const formsInflight = new Map<string, Promise<WindowsPaperForm[]>>();
+const formsByPrinter = new Map<string, SlowLookup<WindowsPaperForm[]>>();
 
 export function clearWindowsPaperFormsCache(): void {
-  formsCache.clear();
+  formsByPrinter.clear();
 }
 
 /** Lit les formats à l'avance (démarrage, changement d'imprimante) : le premier ticket n'attend pas PowerShell. */
@@ -118,44 +119,35 @@ export function warmUpWindowsPaperForms(printerName: string | null | undefined):
   }
 }
 
-async function getWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
-  const cached = formsCache.get(printerName);
-  if (cached) {
-    // Cache ancien : on imprime tout de suite avec, et on le rafraîchit en arrière-plan
-    if (Date.now() - cached.at >= FORMS_CACHE_TTL_MS) void refreshWindowsPaperForms(printerName);
-    return cached.forms;
+/** Liste vide si le pilote n'en déclare aucun ou si la lecture échoue : le ticket part en sur-mesure. */
+export async function getWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
+  let lookup = formsByPrinter.get(printerName);
+  if (!lookup) {
+    lookup = new SlowLookup((timeoutMs) => queryWindowsPaperForms(printerName, timeoutMs), {
+      ttlMs: FORMS_CACHE_TTL_MS,
+    });
+    formsByPrinter.set(printerName, lookup);
   }
-  return await refreshWindowsPaperForms(printerName);
+  return (await lookup.get()) ?? [];
 }
 
-function refreshWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
-  const inflight = formsInflight.get(printerName);
-  if (inflight) return inflight;
-  const run = queryWindowsPaperForms(printerName).finally(() => formsInflight.delete(printerName));
-  formsInflight.set(printerName, run);
-  return run;
-}
-
-async function queryWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_PAPER_FORMS_SCRIPT],
-      {
-        timeout: 9_000,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-        env: { ...process.env, LOGAPRINT_PRINTER_NAME: printerName },
-      },
-    );
-    const forms = parseWindowsPaperForms(stdout);
-    if (forms.length > 0) {
-      formsCache.set(printerName, { at: Date.now(), forms });
-    }
-    return forms;
-  } catch {
-    return [];
+async function queryWindowsPaperForms(printerName: string, timeoutMs: number): Promise<WindowsPaperForm[]> {
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_PAPER_FORMS_SCRIPT],
+    {
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, LOGAPRINT_PRINTER_NAME: printerName },
+    },
+  );
+  const forms = parseWindowsPaperForms(stdout);
+  // « [] » est une vraie réponse du pilote ; toute autre sortie sans format est un échec
+  if (forms.length === 0 && stdout.replace(/^\uFEFF/, '').trim() !== '[]') {
+    throw new Error(`Formats de papier illisibles pour « ${printerName} ».`);
   }
+  return forms;
 }
 
 /** Vrai si les tickets doivent passer par SumatraPDF ; sinon l'appelant garde l'impression Chromium. */
@@ -170,8 +162,9 @@ export async function printThermalViaSumatra(params: {
   contentWidthMm: number;
   contentHeightMm: number;
   copies: number;
+  timer?: StepTimer;
 }): Promise<string> {
-  const { webContents, printerName, contentWidthMm, contentHeightMm, copies } = params;
+  const { webContents, printerName, contentWidthMm, contentHeightMm, copies, timer } = params;
   const binaryPath = detectPdfEngine().binaryPath;
   if (!binaryPath) {
     throw new Error('SumatraPDF introuvable.');
@@ -182,6 +175,7 @@ export async function printThermalViaSumatra(params: {
     contentWidthMm,
     contentHeightMm,
   );
+  timer?.mark('paperForms');
   const pdf = await withTimeout(
     webContents.printToPDF({
       printBackground: true,
@@ -199,6 +193,7 @@ export async function printThermalViaSumatra(params: {
   );
   try {
     await fs.writeFile(tmpPdf, pdf);
+    timer?.mark('pdf');
     await execFileAsync(
       binaryPath,
       [
@@ -211,6 +206,7 @@ export async function printThermalViaSumatra(params: {
       ],
       { timeout: 30_000, windowsHide: true },
     );
+    timer?.mark('spool');
   } finally {
     await fs.unlink(tmpPdf).catch(() => undefined);
   }

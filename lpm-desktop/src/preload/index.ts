@@ -19,6 +19,7 @@ const CHANNELS = {
   PRINTER_PRINT_CURRENT_PAGE: 'lpm:printer:print-current-page',
   PRINTER_PRINT_PDF: 'lpm:printer:print-pdf',
   PRINTER_PRINT_TEST: 'lpm:printer:print-test',
+  PRINTER_PREPARE_RECEIPT: 'lpm:printer:prepare-receipt',
   PRINTER_OPEN_SETUP: 'lpm:printer:open-setup',
   SETUP_GET_CONFIG: 'lpm:setup:get-config',
   SETUP_TEST_URL: 'lpm:setup:test-url',
@@ -29,7 +30,7 @@ const CHANNELS = {
 
 const printerBridge: LpmPrinterBridge = {
   isDesktopApp: true,
-  version: '2.0.2',
+  version: '2.0.3',
   getState: (options) => ipcRenderer.invoke(CHANNELS.PRINTER_GET_STATE, options),
   setOverride: (format: PrintFormat, printerName: string | null) =>
     ipcRenderer.invoke(CHANNELS.PRINTER_SET_OVERRIDE, format, printerName),
@@ -40,6 +41,7 @@ const printerBridge: LpmPrinterBridge = {
   printPdf: (request: PrintPdfRequest) => ipcRenderer.invoke(CHANNELS.PRINTER_PRINT_PDF, request),
   printTestPage: (format: PrintFormat, printerNameOverride?: string) =>
     ipcRenderer.invoke(CHANNELS.PRINTER_PRINT_TEST, format, printerNameOverride),
+  prepareReceiptPrint: () => ipcRenderer.invoke(CHANNELS.PRINTER_PREPARE_RECEIPT),
   openServerSetup: () => ipcRenderer.invoke(CHANNELS.PRINTER_OPEN_SETUP),
 };
 

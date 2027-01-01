@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { PrintFormat, PrintHtmlOptions, PrintResult, PrinterSelectionSource } from '../shared/types';
 import { acquireThermalWindow, releaseThermalWindow } from './thermal-window-pool';
 import { canPrintThermalViaSumatra, printThermalViaSumatra } from './windows-thermal-printer';
+import type { StepTimer } from './step-timer';
 import { withTimeout } from './with-timeout';
 import {
   computeContentBounds,
@@ -465,25 +466,32 @@ export function buildThermalJob(stubs: readonly Buffer[]): Buffer {
   return Buffer.concat([THERMAL_JOB_LEAD_IN, ...stubs]);
 }
 
+interface DarwinThermalRender {
+  /** Flux ESC/POS prêts à envoyer, un par souche */
+  rawBuffers: Buffer[];
+  /** Souches à confier au filtre CUPS (imprimante sans filtre POS reconnu) */
+  fallbackPdfJobs: Array<{ pdfPath: string; pageSizeOption: string }>;
+}
+
 /**
- * Sur macOS, envoie toutes les souches thermiques (`pages`) en UNE SEULE tâche CUPS (`-o raw`)
- * afin d'éliminer les pauses USB de ~7 s entre chaque souche et la recréation répétée de fenêtres.
+ * Prépare les souches sans rien envoyer à l'imprimante : sert à l'impression ET au réveil anticipé.
+ * Ne jamais y ajouter d'appel à `lp`, sinon ouvrir un ticket à l'écran sortirait du papier.
+ * Les fichiers créés sont ajoutés à `tempFiles` ; l'appelant les supprime.
  */
-async function printDarwinThermalBatch(params: {
+async function renderDarwinThermalPages(params: {
   pages: string[];
   printerName: string;
-  selectionSource: PrinterSelectionSource;
   options?: PrintHtmlOptions;
-}): Promise<PrintResult> {
-  const startedAt = Date.now();
-  const { pages, printerName, selectionSource, options } = params;
+  tempFiles: string[];
+  timer?: StepTimer;
+}): Promise<DarwinThermalRender> {
+  const { pages, printerName, options, tempFiles, timer } = params;
   const paperWidthMm = options?.paperWidthMm ?? 80;
-  const copies = Math.min(20, Math.max(1, Math.floor(options?.copies ?? 1)));
-  const tempFiles: string[] = [];
   let printWin: BrowserWindow | null = null;
 
   try {
     const filterOptions = await getDarwinPrinterFilterOptions(printerName);
+    timer?.mark('printerOptions');
 
     printWin = new BrowserWindow({
       show: false,
@@ -497,9 +505,10 @@ async function printDarwinThermalBatch(params: {
         backgroundThrottling: false,
       },
     });
+    timer?.mark('window');
 
     const rawBuffers: Buffer[] = [];
-    const fallbackPdfJobs: Array<{ pdfPath: string; pageSizeOption: string }> = [];
+    const fallbackPdfJobs: DarwinThermalRender['fallbackPdfJobs'] = [];
 
     for (let i = 0; i < pages.length; i++) {
       const tmpHtml = path.join(
@@ -537,6 +546,7 @@ async function printDarwinThermalBatch(params: {
         `,
         true,
       );
+      timer?.mark('load');
 
       await assertThermalContentVisible(printWin.webContents);
       const contentHeightPx: number = await printWin.webContents.executeJavaScript(
@@ -551,6 +561,7 @@ async function printDarwinThermalBatch(params: {
       const widthMm = Math.max(40, thermalPageSize.width / MICRONS_PER_MM);
       const heightMm = Math.max(40, thermalPageSize.height / MICRONS_PER_MM);
       const target = await resolveDarwinThermalPageTarget(printerName, widthMm, heightMm);
+      timer?.mark('measure');
 
       const pdfBuffer = await printWin.webContents.printToPDF({
         printBackground: true,
@@ -563,6 +574,7 @@ async function printDarwinThermalBatch(params: {
         },
       });
       await fs.writeFile(tmpPdf, pdfBuffer);
+      timer?.mark('pdf');
 
       if (target.ppdPath && target.rasterFilterPath) {
         const rawChunk = await renderDarwinPdfToRawThermalStream({
@@ -573,10 +585,44 @@ async function printDarwinThermalBatch(params: {
           pdfPath: tmpPdf,
         });
         rawBuffers.push(shortenThermalTailFeed(rawChunk, options?.thermalBottomFeedMm ?? 3));
+        timer?.mark('filter');
       } else {
         fallbackPdfJobs.push({ pdfPath: tmpPdf, pageSizeOption: target.pageSizeOption });
       }
     }
+
+    return { rawBuffers, fallbackPdfJobs };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.destroy();
+    }
+  }
+}
+
+/**
+ * Sur macOS, envoie toutes les souches thermiques (`pages`) en UNE SEULE tâche CUPS (`-o raw`)
+ * afin d'éliminer les pauses USB de ~7 s entre chaque souche et la recréation répétée de fenêtres.
+ */
+async function printDarwinThermalBatch(params: {
+  pages: string[];
+  printerName: string;
+  selectionSource: PrinterSelectionSource;
+  options?: PrintHtmlOptions;
+  timer?: StepTimer;
+}): Promise<PrintResult> {
+  const startedAt = Date.now();
+  const { pages, printerName, selectionSource, options, timer } = params;
+  const copies = Math.min(20, Math.max(1, Math.floor(options?.copies ?? 1)));
+  const tempFiles: string[] = [];
+
+  try {
+    const { rawBuffers, fallbackPdfJobs } = await renderDarwinThermalPages({
+      pages,
+      printerName,
+      options,
+      tempFiles,
+      timer,
+    });
 
     if (rawBuffers.length > 0) {
       const combinedRawPath = path.join(
@@ -599,6 +645,7 @@ async function printDarwinThermalBatch(params: {
         { timeout: 30_000 },
       );
     }
+    timer?.mark('spool');
 
     return {
       success: true,
@@ -620,9 +667,6 @@ async function printDarwinThermalBatch(params: {
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    if (printWin && !printWin.isDestroyed()) {
-      printWin.destroy();
-    }
     await Promise.all(tempFiles.map((f) => fs.unlink(f).catch(() => undefined)));
   }
 }
@@ -746,6 +790,8 @@ export interface SilentHtmlPrintParams {
   printerName: string;
   selectionSource: PrinterSelectionSource;
   options?: PrintHtmlOptions;
+  /** Reçoit la durée de chaque étape, pour le journal */
+  timer?: StepTimer;
 }
 
 export interface SilentCurrentPagePrintParams {
@@ -895,9 +941,10 @@ async function printSingleHtmlDocument(params: {
   printerName: string;
   selectionSource: PrinterSelectionSource;
   options?: PrintHtmlOptions;
+  timer?: StepTimer;
 }): Promise<PrintResult> {
   const startedAt = Date.now();
-  const { format, html, printerName, selectionSource, options } = params;
+  const { format, html, printerName, selectionSource, options, timer } = params;
 
   const tmpFile = path.join(
     os.tmpdir(),
@@ -940,6 +987,8 @@ async function printSingleHtmlDocument(params: {
           },
         });
 
+    timer?.mark('window');
+
     const loading = printWin.loadFile(tmpFile);
     await (format === 'THERMAL_80'
       ? withTimeout(loading, THERMAL_RENDER_TIMEOUT_MS, THERMAL_RENDER_TIMEOUT_MESSAGE)
@@ -968,6 +1017,8 @@ async function printSingleHtmlDocument(params: {
       `,
       true,
     );
+
+    timer?.mark('load');
 
     if (format === 'THERMAL_80' && shouldUseWindowsGdiThermalEngine()) {
       return await printWindowsThermalViaGdi({
@@ -1002,6 +1053,8 @@ async function printSingleHtmlDocument(params: {
         options?.thermalBottomFeedMm ?? 3,
       );
 
+      timer?.mark('measure');
+
       if (canPrintThermalViaSumatra()) {
         const paperUsed = await printThermalViaSumatra({
           webContents: printWin.webContents,
@@ -1009,6 +1062,7 @@ async function printSingleHtmlDocument(params: {
           contentWidthMm: thermalPageSize.width / MICRONS_PER_MM,
           contentHeightMm: thermalPageSize.height / MICRONS_PER_MM,
           copies,
+          timer,
         });
         reusable = true;
         return {
@@ -1103,6 +1157,7 @@ async function printSingleHtmlDocument(params: {
       });
     });
 
+    timer?.mark('spool');
     const durationMs = Date.now() - startedAt;
 
     if (!result.success) {
@@ -1159,7 +1214,7 @@ async function printSingleHtmlDocument(params: {
  */
 export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<PrintResult> {
   const startedAt = Date.now();
-  const { format, html, htmlPages, printerName, selectionSource, options } = params;
+  const { format, html, htmlPages, printerName, selectionSource, options, timer } = params;
 
   let pages: string[] = [];
   if (Array.isArray(htmlPages) && htmlPages.length > 0) {
@@ -1195,6 +1250,7 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
       printerName,
       selectionSource,
       options,
+      timer,
     });
   }
 
@@ -1207,6 +1263,7 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
       printerName,
       selectionSource,
       options,
+      timer,
     });
     if (!res.success) {
       return {
@@ -1229,4 +1286,54 @@ export async function printHtmlSilently(params: SilentHtmlPrintParams): Promise<
     paperUsed,
     durationMs: Date.now() - startedAt,
   };
+}
+
+/** Ticket factice du réveil : mêmes polices et même structure qu'un vrai ticket, jamais imprimé. */
+const WAKE_TICKET_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"></head><body style="font:14px Arial,sans-serif">' +
+  '<b>LogaPrint</b><table><tr><td>Préparation</td><td>1 250 F</td></tr></table></body></html>';
+const WAKE_TIMEOUT_MESSAGE = 'Le réveil a dépassé 15 secondes.';
+
+/**
+ * Déroule la préparation d'un ticket SANS l'envoyer à l'imprimante, pour que les programmes
+ * nécessaires soient de nouveau en mémoire au moment du vrai ticket.
+ */
+export async function prepareThermalPrinting(printerName: string, timer?: StepTimer): Promise<void> {
+  if (process.platform === 'darwin') {
+    const tempFiles: string[] = [];
+    try {
+      await renderDarwinThermalPages({
+        pages: [WAKE_TICKET_HTML],
+        printerName,
+        options: { paperWidthMm: 71 },
+        tempFiles,
+        timer,
+      });
+    } finally {
+      await Promise.all(tempFiles.map((f) => fs.unlink(f).catch(() => undefined)));
+    }
+    return;
+  }
+
+  if (!canPrintThermalViaSumatra() || shouldUseWindowsGdiThermalEngine()) return;
+  const win = acquireThermalWindow(mmToPx(71), mmToPx(20));
+  let reusable = false;
+  try {
+    timer?.mark('window');
+    await withTimeout(
+      win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(WAKE_TICKET_HTML)}`),
+      THERMAL_RENDER_TIMEOUT_MS,
+      WAKE_TIMEOUT_MESSAGE,
+    );
+    timer?.mark('load');
+    await withTimeout(
+      win.webContents.printToPDF({ printBackground: true }),
+      THERMAL_RENDER_TIMEOUT_MS,
+      WAKE_TIMEOUT_MESSAGE,
+    );
+    timer?.mark('pdf');
+    reusable = true;
+  } finally {
+    await releaseThermalWindow(win, reusable);
+  }
 }

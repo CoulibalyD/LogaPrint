@@ -370,7 +370,7 @@ function compareCandidates(a: DetectedPrinter, b: DetectedPrinter): number {
 export function resolveWorkstationPrinters(
   rawPrinters: RawElectronPrinter[],
   overrides: PrinterOverrides,
-  windowsProbeMap?: Map<string, WindowsPrinterProbeInfo>,
+  windowsProbeMap?: ReadonlyMap<string, WindowsPrinterProbeInfo>,
 ): {
   printers: DetectedPrinter[];
   resolved: Record<PrintFormat, FormatResolution>;

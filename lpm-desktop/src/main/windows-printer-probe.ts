@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { LookupRefresh, SlowLookup } from './slow-lookup';
 
 const execFileAsync = promisify(execFile);
 
@@ -13,15 +14,18 @@ export interface WindowsPrinterProbeInfo {
   paperHeightMm?: number;
 }
 
-// Cache long (30 min) : invalidé automatiquement dès que la liste d'imprimantes OS change
+// Relue en arrière-plan au bout de 30 min, dès que la liste d'imprimantes OS change
 // (branchement / débranchement USB) ou sur demande explicite `forceRefresh: true`.
-// Évite toute latence PowerShell récurrente au comptoir en période d'affluence.
 const CACHE_TTL_MS = 30 * 60 * 1000;
 
-let cachedMap: Map<string, WindowsPrinterProbeInfo> | null = null;
-let cacheTimestamp = 0;
-let cachedPrinterSignature: string | null = null;
-let inflightProbe: Promise<Map<string, WindowsPrinterProbeInfo>> | null = null;
+export interface WindowsProbeSnapshot {
+  /** Caractéristiques lues par PowerShell, par nom d'imprimante en minuscules */
+  printers: ReadonlyMap<string, WindowsPrinterProbeInfo>;
+  /** Noms (en minuscules) que listait Electron au moment de la lecture */
+  listedNames: ReadonlySet<string>;
+}
+
+let currentPrinterNames: readonly string[] = [];
 
 /**
  * Script PowerShell exécuté sans droits administrateur sur Windows 10/11.
@@ -65,36 +69,45 @@ foreach ($p in $wmiPrinters) {
 $results | ConvertTo-Json -Compress -Depth 3
 `.trim();
 
-/**
- * Calcule une empreinte stable de la liste d'imprimantes OS courante afin de détecter
- * instantanément tout branchement/débranchement USB sans relancer PowerShell inutilement.
- */
-export function computePrinterListSignature(printerNames: readonly string[]): string {
-  return [...printerNames]
-    .map((n) => n.trim().toLowerCase())
-    .sort()
-    .join('|');
-}
+const normalizeName = (name: string): string => name.trim().toLowerCase();
 
-export function shouldRefreshWindowsProbe(params: {
-  forceRefresh?: boolean;
-  printerSignature?: string;
-  now?: number;
-  ttlMs?: number;
-}): boolean {
-  if (params.forceRefresh) return true;
-  if (!cachedMap) return true;
-  const now = params.now ?? Date.now();
-  const ttl = params.ttlMs ?? CACHE_TTL_MS;
-  if (now - cacheTimestamp >= ttl) return true;
-  if (
-    params.printerSignature !== undefined &&
-    cachedPrinterSignature !== null &&
-    params.printerSignature !== cachedPrinterSignature
-  ) {
-    return true;
-  }
-  return false;
+const probeLookup = new SlowLookup<WindowsProbeSnapshot>(
+  async (timeoutMs) => {
+    const names = currentPrinterNames;
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        WINDOWS_PROBE_SCRIPT,
+      ],
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
+    );
+    const printers = parseWindowsProbeJson(stdout);
+    if (printers.size === 0 && names.length > 0) {
+      throw new Error('Windows n’a décrit aucune imprimante.');
+    }
+    return { printers, listedNames: new Set(names.map(normalizeName)) };
+  },
+  { ttlMs: CACHE_TTL_MS },
+);
+
+/**
+ * Le ticket n'attend la relecture que pour une imprimante encore jamais vue : sans ses
+ * caractéristiques, le choix automatique pourrait se tromper d'imprimante.
+ */
+export function chooseProbeRefresh(
+  known: WindowsProbeSnapshot | undefined,
+  printerNames: readonly string[] | undefined,
+): LookupRefresh | undefined {
+  if (!known || !printerNames) return undefined;
+  const current = new Set(printerNames.map(normalizeName));
+  const added = [...current].filter((name) => !known.listedNames.has(name));
+  if (added.some((name) => !known.printers.has(name))) return 'wait';
+  return added.length > 0 || current.size !== known.listedNames.size ? 'background' : undefined;
 }
 
 /**
@@ -104,67 +117,22 @@ export function shouldRefreshWindowsProbe(params: {
  */
 export async function probeWindowsPrinters(options?: {
   forceRefresh?: boolean;
-  timeoutMs?: number;
   printerNames?: readonly string[];
-}): Promise<Map<string, WindowsPrinterProbeInfo>> {
+}): Promise<ReadonlyMap<string, WindowsPrinterProbeInfo>> {
   if (process.platform !== 'win32') {
     return new Map();
   }
-
-  const signature = options?.printerNames
-    ? computePrinterListSignature(options.printerNames)
-    : undefined;
-
-  if (!shouldRefreshWindowsProbe({ forceRefresh: options?.forceRefresh, printerSignature: signature })) {
-    return cachedMap!;
-  }
-
-  // Déduplique les appels concurrents à PowerShell
-  if (inflightProbe && !options?.forceRefresh) {
-    return await inflightProbe;
-  }
-
-  const run = (async () => {
-    try {
-      const { stdout } = await execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          WINDOWS_PROBE_SCRIPT,
-        ],
-        {
-          timeout: options?.timeoutMs ?? 9000,
-          windowsHide: true,
-          maxBuffer: 1024 * 1024,
-        },
-      );
-
-      const parsed = parseWindowsProbeJson(stdout);
-      cachedMap = parsed;
-      cacheTimestamp = Date.now();
-      cachedPrinterSignature =
-        signature ?? computePrinterListSignature(Array.from(parsed.values()).map((p) => p.name));
-      return parsed;
-    } catch {
-      return cachedMap ?? new Map();
-    } finally {
-      inflightProbe = null;
-    }
-  })();
-
-  inflightProbe = run;
-  return await run;
+  if (options?.printerNames) currentPrinterNames = options.printerNames;
+  const snapshot = await probeLookup.get(
+    options?.forceRefresh
+      ? 'force'
+      : chooseProbeRefresh(probeLookup.peek(), options?.printerNames),
+  );
+  return snapshot?.printers ?? new Map();
 }
 
 export function clearWindowsProbeCache(): void {
-  cachedMap = null;
-  cacheTimestamp = 0;
-  cachedPrinterSignature = null;
-  inflightProbe = null;
+  probeLookup.clear();
 }
 
 export function parseWindowsProbeJson(stdout: string): Map<string, WindowsPrinterProbeInfo> {
