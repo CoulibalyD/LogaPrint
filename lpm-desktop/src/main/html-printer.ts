@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PrintFormat, PrintHtmlOptions, PrintResult, PrinterSelectionSource } from '../shared/types';
+import { acquireThermalWindow, releaseThermalWindow } from './thermal-window-pool';
 import { canPrintThermalViaSumatra, printThermalViaSumatra } from './windows-thermal-printer';
+import { withTimeout } from './with-timeout';
 import {
   computeContentBounds,
   pixelsToHundredthsInch,
@@ -19,13 +21,20 @@ const THERMAL_RASTER_SCALE = 2;
 /** Hauteur maximale rastérisée (px CSS) : ~2,1 m de ticket, sous la limite de texture Chromium */
 const THERMAL_RASTER_MAX_HEIGHT_PX = 8000;
 
+/** Au-delà, le rendu est considéré bloqué : le ticket échoue au lieu de figer la file d'impression. */
+const THERMAL_RENDER_TIMEOUT_MS = 15_000;
+const THERMAL_RENDER_TIMEOUT_MESSAGE =
+  'La préparation du ticket a dépassé 15 secondes : impression annulée. Réessayez.';
+
 /**
- * Sous Windows, les tickets thermiques passent par le moteur GDI (image) par défaut.
- * `LOGAPRINT_THERMAL_ENGINE=electron` permet de revenir à l'ancien `webContents.print()`.
+ * Sous Windows, les tickets passent par SumatraPDF par défaut, avec repli sur
+ * `webContents.print()` s'il est absent. `LOGAPRINT_THERMAL_ENGINE=gdi` active le moteur GDI
+ * (image), resté bloqué lors de l'essai en pharmacie du 31/12/2026.
  */
-function shouldUseWindowsGdiThermalEngine(): boolean {
+export function shouldUseWindowsGdiThermalEngine(): boolean {
   if (process.platform !== 'win32') return false;
-  return (process.env.LOGAPRINT_THERMAL_ENGINE || '').trim().toLowerCase() !== 'electron';
+  const engine = (process.env.LOGAPRINT_THERMAL_ENGINE || '').trim().toLowerCase();
+  return engine === 'gdi' || engine === 'windows-gdi';
 }
 
 const WAIT_TWO_FRAMES_JS =
@@ -156,7 +165,11 @@ async function printWindowsThermalViaGdi(params: {
   );
 
   try {
-    const raster = await rasterizeThermalReceipt(webContents, mmToPx(paperWidthMm));
+    const raster = await withTimeout(
+      rasterizeThermalReceipt(webContents, mmToPx(paperWidthMm)),
+      THERMAL_RENDER_TIMEOUT_MS,
+      THERMAL_RENDER_TIMEOUT_MESSAGE,
+    );
     await fs.writeFile(tmpPng, raster.png);
 
     await printImageViaWindowsGdi({
@@ -856,6 +869,9 @@ async function printSingleHtmlDocument(params: {
   );
 
   let printWin: BrowserWindow | null = null;
+  // Le moteur GDI laisse des réglages d'émulation dans la fenêtre : elle n'est alors pas réutilisée.
+  const usePool = format === 'THERMAL_80' && !shouldUseWindowsGdiThermalEngine();
+  let reusable = false;
 
   try {
     await fs.writeFile(tmpFile, html, 'utf8');
@@ -871,22 +887,27 @@ async function printSingleHtmlDocument(params: {
     const winHeight =
       format === 'LABEL_ROLL' ? mmToPx(30) : format === 'THERMAL_80' ? mmToPx(20) : 700;
 
-    printWin = new BrowserWindow({
-      show: false,
-      width: winWidth,
-      height: winHeight,
-      useContentSize: true,
-      backgroundColor: '#ffffff',
-      paintWhenInitiallyHidden: true,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-      },
-    });
+    printWin = usePool
+      ? acquireThermalWindow(winWidth, winHeight)
+      : new BrowserWindow({
+          show: false,
+          width: winWidth,
+          height: winHeight,
+          useContentSize: true,
+          backgroundColor: '#ffffff',
+          paintWhenInitiallyHidden: true,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false,
+          },
+        });
 
-    await printWin.loadFile(tmpFile);
+    const loading = printWin.loadFile(tmpFile);
+    await (format === 'THERMAL_80'
+      ? withTimeout(loading, THERMAL_RENDER_TIMEOUT_MS, THERMAL_RENDER_TIMEOUT_MESSAGE)
+      : loading);
 
     // Attend la fin du chargement des polices et images (logos, codes-barres, QR)
     await printWin.webContents.executeJavaScript(
@@ -953,6 +974,7 @@ async function printSingleHtmlDocument(params: {
           contentHeightMm: thermalPageSize.height / MICRONS_PER_MM,
           copies,
         });
+        reusable = true;
         return {
           success: true,
           format,
@@ -1083,7 +1105,9 @@ async function printSingleHtmlDocument(params: {
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    if (printWin && !printWin.isDestroyed()) {
+    if (printWin && usePool) {
+      await releaseThermalWindow(printWin, reusable);
+    } else if (printWin && !printWin.isDestroyed()) {
       printWin.destroy();
     }
     await fs.unlink(tmpFile).catch(() => undefined);

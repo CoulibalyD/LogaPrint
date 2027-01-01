@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray, WebFrameMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray, WebFrameMain } from 'electron';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -32,7 +32,13 @@ import { detectPdfEngine, printPdfSilently } from './pdf-printer';
 import { PerPrinterPrintQueue } from './print-queue';
 import { RawElectronPrinter, resolveWorkstationPrinters } from './printer-classifier';
 import { buildTestPageHtml } from './test-pages';
+import { warmUpThermalWindow } from './thermal-window-pool';
 import { clearWindowsProbeCache, probeWindowsPrinters } from './windows-printer-probe';
+import {
+  canPrintThermalViaSumatra,
+  clearWindowsPaperFormsCache,
+  warmUpWindowsPaperForms,
+} from './windows-thermal-printer';
 
 // Limites de sécurité IPC / HTTP pour éviter toute saturation mémoire accidentelle
 const MAX_HTML_PAYLOAD_BYTES = 30 * 1024 * 1024; // 30 Mo
@@ -148,6 +154,8 @@ async function getWorkstationPrinterState(forceRefresh = false): Promise<Worksta
 
   const { printers, resolved } = resolveWorkstationPrinters(rawPrinters, cfg.overrides, probeMap);
   const pdfEngineInfo = detectPdfEngine();
+  // Sans effet si les formats de cette imprimante sont déjà connus
+  warmUpWindowsPaperForms(resolved.THERMAL_80.printerName);
 
   return {
     appVersion: app.getVersion(),
@@ -435,12 +443,20 @@ function showMainWindow(): BrowserWindow {
 }
 
 function openSetupScreen(reason?: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    // Fenêtre fermée : n'ouvre que la configuration, sans charger l'application derrière
+    createMainWindow({ show: true, load: false });
+  }
   const win = showMainWindow();
   const query = reason ? { reason } : undefined;
   void win.loadFile(SETUP_HTML_PATH, { query });
 }
 
 function loadAppOrSetup(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    showMainWindow(); // charge déjà l'application (ou la configuration au premier lancement)
+    return;
+  }
   const win = showMainWindow();
   const { serverUrl } = configStore.load();
   if (!serverUrl) {
@@ -494,6 +510,7 @@ function refreshTrayMenu(): void {
       label: 'Rafraîchir la détection USB',
       click: () => {
         clearWindowsProbeCache();
+        clearWindowsPaperFormsCache();
         void getWorkstationPrinterState(true);
       },
     },
@@ -562,6 +579,7 @@ function buildAppMenu(): void {
           label: 'Rafraîchir la détection des imprimantes',
           click: () => {
             clearWindowsProbeCache();
+            clearWindowsPaperFormsCache();
             void getWorkstationPrinterState(true);
           },
         },
@@ -799,7 +817,7 @@ function registerIpcHandlers(): void {
   });
 }
 
-function createMainWindow(options?: { show?: boolean }): void {
+function createMainWindow(options?: { show?: boolean; load?: boolean }): void {
   const preloadPath = path.resolve(__dirname, '../preload/index.js');
   const appTitle = configStore.load().appTitle || 'LogaPrint';
   const show = options?.show !== false;
@@ -855,19 +873,29 @@ function createMainWindow(options?: { show?: boolean }): void {
     openSetupScreen('unreachable');
   });
 
-  // Fermer la fenêtre réduit LogaPrint en arrière-plan (System Tray) sans couper l'agent HTTP !
-  mainWindow.on('close', (event) => {
-    if (!isQuitting && tray) {
-      event.preventDefault();
-      mainWindow?.hide();
-    }
+  // La page signale une saisie non enregistrée : sans cette question, Electron refuserait la
+  // fermeture sans rien afficher.
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    if (!mainWindow) return;
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      title: appTitle,
+      message: 'Une saisie n’est pas enregistrée.',
+      detail: 'Si vous continuez, elle sera perdue.',
+      buttons: ['Rester', 'Quitter sans enregistrer'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice === 1) event.preventDefault();
   });
 
+  // Fermer la fenêtre libère l'application web (mémoire, processeur). L'agent HTTP et l'icône
+  // restent actifs : voir `window-all-closed`.
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  if (show) {
+  if (show && options?.load !== false) {
     const { serverUrl } = configStore.load();
     if (serverUrl) {
       void mainWindow.loadURL(serverUrl);
@@ -922,7 +950,7 @@ if (!gotSingleInstanceLock) {
       mainWindow.show();
       mainWindow.focus();
     } else {
-      openSetupScreen('manual');
+      loadAppOrSetup();
     }
   });
 
@@ -963,9 +991,11 @@ if (!gotSingleInstanceLock) {
     await startLocalHttpAgent();
 
     // Préchauffe la sonde Windows en arrière-plan (cache 30 min invalidé si USB change)
-    void getRawElectronPrinters().then((raw) =>
-      probeWindowsPrinters({ forceRefresh: true, printerNames: raw.map((p) => p.name) }),
-    );
+    // puis lit les formats papier de l'imprimante ticket et prépare la fenêtre de rendu.
+    void getWorkstationPrinterState(true).catch(() => undefined);
+    if (canPrintThermalViaSumatra()) {
+      void warmUpThermalWindow().catch(() => undefined);
+    }
 
     buildAppMenu();
     registerIpcHandlers();
@@ -977,7 +1007,7 @@ if (!gotSingleInstanceLock) {
 
     app.on('activate', () => {
       if (!mainWindow || mainWindow.isDestroyed()) {
-        openSetupScreen('manual');
+        loadAppOrSetup();
       } else {
         mainWindow.show();
       }

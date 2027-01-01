@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { resolveWorkstationStorageDir, WorkstationConfigStore } from '../src/main/config-store';
-import { isThermalHtmlEmpty, printHtmlSilently, splitThermalHtmlIntoPages } from '../src/main/html-printer';
+import {
+  isThermalHtmlEmpty,
+  printHtmlSilently,
+  shouldUseWindowsGdiThermalEngine,
+  splitThermalHtmlIntoPages,
+} from '../src/main/html-printer';
 import { AppLogger } from '../src/main/logger';
 import { buildSumatraPrintSettings, isPdfNativelyLandscape } from '../src/main/pdf-printer';
 import { PerPrinterPrintQueue } from '../src/main/print-queue';
@@ -13,6 +18,7 @@ import {
   parseWindowsPaperForms,
   planWindowsThermalPage,
 } from '../src/main/windows-thermal-printer';
+import { withTimeout } from '../src/main/with-timeout';
 import {
   clearWindowsProbeCache,
   computePrinterListSignature,
@@ -255,4 +261,28 @@ test('planWindowsThermalPage prend un format du pilote et réserve le sur-mesure
   assert.ok(custom.heightMm > custom.widthMm);
   assert.equal(buildWindowsThermalPrintSettings(custom), 'shrink,disable-auto-rotation');
   assert.deepEqual(parseWindowsPaperForms('erreur PowerShell'), []);
+});
+
+test('withTimeout interrompt une attente bloquée et laisse passer le reste', async () => {
+  assert.equal(await withTimeout(Promise.resolve('ok'), 1000, 'trop long'), 'ok');
+  await assert.rejects(withTimeout(Promise.reject(new Error('panne')), 1000, 'trop long'), /panne/);
+  await assert.rejects(withTimeout(new Promise(() => undefined), 20, 'trop long'), /trop long/);
+});
+
+test('SumatraPDF est le moteur par défaut sous Windows, GDI seulement sur demande', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const previous = process.env.LOGAPRINT_THERMAL_ENGINE;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    delete process.env.LOGAPRINT_THERMAL_ENGINE;
+    assert.equal(shouldUseWindowsGdiThermalEngine(), false);
+    process.env.LOGAPRINT_THERMAL_ENGINE = 'electron';
+    assert.equal(shouldUseWindowsGdiThermalEngine(), false);
+    process.env.LOGAPRINT_THERMAL_ENGINE = 'gdi';
+    assert.equal(shouldUseWindowsGdiThermalEngine(), true);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    if (previous === undefined) delete process.env.LOGAPRINT_THERMAL_ENGINE;
+    else process.env.LOGAPRINT_THERMAL_ENGINE = previous;
+  }
 });

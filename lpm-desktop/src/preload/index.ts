@@ -29,7 +29,7 @@ const CHANNELS = {
 
 const printerBridge: LpmPrinterBridge = {
   isDesktopApp: true,
-  version: '2.0.0',
+  version: '2.0.2',
   getState: (options) => ipcRenderer.invoke(CHANNELS.PRINTER_GET_STATE, options),
   setOverride: (format: PrintFormat, printerName: string | null) =>
     ipcRenderer.invoke(CHANNELS.PRINTER_SET_OVERRIDE, format, printerName),

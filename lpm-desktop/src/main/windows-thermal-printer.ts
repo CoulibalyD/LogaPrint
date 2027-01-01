@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { detectPdfEngine } from './pdf-printer';
+import { withTimeout } from './with-timeout';
 
 const execFileAsync = promisify(execFile);
 
@@ -104,12 +105,38 @@ export function buildWindowsThermalPrintSettings(plan: WindowsThermalPagePlan, c
 }
 
 const formsCache = new Map<string, { at: number; forms: WindowsPaperForm[] }>();
+const formsInflight = new Map<string, Promise<WindowsPaperForm[]>>();
+
+export function clearWindowsPaperFormsCache(): void {
+  formsCache.clear();
+}
+
+/** Lit les formats à l'avance (démarrage, changement d'imprimante) : le premier ticket n'attend pas PowerShell. */
+export function warmUpWindowsPaperForms(printerName: string | null | undefined): void {
+  if (printerName && canPrintThermalViaSumatra()) {
+    void getWindowsPaperForms(printerName);
+  }
+}
 
 async function getWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
   const cached = formsCache.get(printerName);
-  if (cached && Date.now() - cached.at < FORMS_CACHE_TTL_MS) {
+  if (cached) {
+    // Cache ancien : on imprime tout de suite avec, et on le rafraîchit en arrière-plan
+    if (Date.now() - cached.at >= FORMS_CACHE_TTL_MS) void refreshWindowsPaperForms(printerName);
     return cached.forms;
   }
+  return await refreshWindowsPaperForms(printerName);
+}
+
+function refreshWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
+  const inflight = formsInflight.get(printerName);
+  if (inflight) return inflight;
+  const run = queryWindowsPaperForms(printerName).finally(() => formsInflight.delete(printerName));
+  formsInflight.set(printerName, run);
+  return run;
+}
+
+async function queryWindowsPaperForms(printerName: string): Promise<WindowsPaperForm[]> {
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
@@ -155,12 +182,16 @@ export async function printThermalViaSumatra(params: {
     contentWidthMm,
     contentHeightMm,
   );
-  const pdf = await webContents.printToPDF({
-    printBackground: true,
-    preferCSSPageSize: false,
-    margins: { top: 0, bottom: 0, left: 0, right: 0 },
-    pageSize: { width: plan.widthMm / MM_PER_INCH, height: plan.heightMm / MM_PER_INCH },
-  });
+  const pdf = await withTimeout(
+    webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: false,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      pageSize: { width: plan.widthMm / MM_PER_INCH, height: plan.heightMm / MM_PER_INCH },
+    }),
+    20_000,
+    'La création du PDF du ticket a dépassé 20 secondes : impression annulée. Réessayez.',
+  );
 
   const tmpPdf = path.join(
     os.tmpdir(),
