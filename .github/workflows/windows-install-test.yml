@@ -30,11 +30,21 @@ jobs:
         working-directory: lpm-desktop
         run: npm test
 
+      # Étape à part : sans elle, un échec passerait inaperçu et l'installateur n'aurait pas SumatraPDF
+      - name: Download & verify SumatraPDF
+        working-directory: lpm-desktop
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if npm run setup:sumatra 2>&1 | tee sumatra.txt && [ "${PIPESTATUS[0]}" = 0 ]; then exit 0; fi
+            echo "::warning title=SumatraPDF essai $attempt::$(grep -i erreur sumatra.txt | tail -1)"
+            sleep 20
+          done
+          exit 1
+
       - name: Build installer
         working-directory: lpm-desktop
-        run: |
-          npm run setup:sumatra
-          npm run dist:win
+        run: npm run dist:win
 
       - name: Install, print and reinstall
         working-directory: lpm-desktop
