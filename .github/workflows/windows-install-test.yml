@@ -1,0 +1,42 @@
+name: Windows Install & Print Test (LogaPrint)
+
+# Installe LogaPrint sur un vrai Windows et imprime des tickets dans un fichier PDF.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['test-windows/**']
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-print:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        working-directory: lpm-desktop
+        run: npm ci
+
+      - name: Unit tests
+        working-directory: lpm-desktop
+        run: npm test
+
+      - name: Build installer
+        working-directory: lpm-desktop
+        run: |
+          npm run setup:sumatra
+          npm run dist:win
+
+      - name: Install, print and reinstall
+        working-directory: lpm-desktop
+        shell: pwsh
+        run: ./scripts/windows-install-test.ps1
