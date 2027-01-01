@@ -429,6 +429,42 @@ async function renderDarwinPdfToRawThermalStream(params: {
   });
 }
 
+/** Unité d'avance de `ESC J` : 1/360 de pouce, d'après les tickets imprimés le 01/01/2027. */
+const THERMAL_FEED_UNITS_PER_MM = 360 / 25.4;
+/**
+ * Avance (~12,7 mm) qui amène la dernière ligne juste après le massicot. Calée sur la Printer POS-80 :
+ * à 136 unités, la coupe passait dans la ligne « Merci de votre visite ».
+ */
+const THERMAL_HEAD_TO_CUTTER_UNITS = 180;
+/**
+ * Octets nuls, sans effet à l'impression, envoyés avant chaque tâche. L'imprimante perd parfois les
+ * premiers octets reçus : sans eux, c'est l'en-tête de l'image qui saute et elle sort en caractères chinois.
+ */
+const THERMAL_JOB_LEAD_IN = Buffer.alloc(1024);
+/** Fin de ticket du filtre POS-80 : dernier bloc (`ESC J 24`) puis avance fixe `ESC J 255` (~18 mm). */
+const THERMAL_TAIL_FEED = Buffer.from([0x1b, 0x4a, 0x18, 0x1b, 0x4a, 0xff]);
+/** Après l'avance, le filtre n'émet plus que quelques octets (coupe, tiroir, sonnerie). */
+const THERMAL_TAIL_MAX_BYTES = 64;
+
+/**
+ * Le filtre POS-80 de macOS avance toujours le papier de ~18 mm avant la coupe, quelle que soit la
+ * hauteur du ticket : c'est le grand blanc entre deux tickets. Ramène cette avance à la distance
+ * tête → massicot + `bottomFeedMm`. Un flux qui ne se termine pas ainsi est rendu inchangé.
+ */
+export function shortenThermalTailFeed(stream: Buffer, bottomFeedMm: number): Buffer {
+  const at = stream.lastIndexOf(THERMAL_TAIL_FEED);
+  if (at < 0 || stream.length - at > THERMAL_TAIL_MAX_BYTES) return stream;
+  const marginUnits = Math.round(Math.max(0, bottomFeedMm) * THERMAL_FEED_UNITS_PER_MM);
+  const result = Buffer.from(stream);
+  result[at + THERMAL_TAIL_FEED.length - 1] = Math.min(255, THERMAL_HEAD_TO_CUTTER_UNITS + marginUnits);
+  return result;
+}
+
+/** Assemble les souches en une seule tâche, précédée des octets nuls de protection. */
+export function buildThermalJob(stubs: readonly Buffer[]): Buffer {
+  return Buffer.concat([THERMAL_JOB_LEAD_IN, ...stubs]);
+}
+
 /**
  * Sur macOS, envoie toutes les souches thermiques (`pages`) en UNE SEULE tâche CUPS (`-o raw`)
  * afin d'éliminer les pauses USB de ~7 s entre chaque souche et la recréation répétée de fenêtres.
@@ -536,7 +572,7 @@ async function printDarwinThermalBatch(params: {
           filterOptions,
           pdfPath: tmpPdf,
         });
-        rawBuffers.push(rawChunk);
+        rawBuffers.push(shortenThermalTailFeed(rawChunk, options?.thermalBottomFeedMm ?? 3));
       } else {
         fallbackPdfJobs.push({ pdfPath: tmpPdf, pageSizeOption: target.pageSizeOption });
       }
@@ -548,7 +584,7 @@ async function printDarwinThermalBatch(params: {
         `lpm-thermal-batch-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.bin`,
       );
       tempFiles.push(combinedRawPath);
-      await fs.writeFile(combinedRawPath, Buffer.concat(rawBuffers));
+      await fs.writeFile(combinedRawPath, buildThermalJob(rawBuffers));
       await execFileAsync(
         'lp',
         ['-d', printerName, '-n', String(copies), '-o', 'raw', combinedRawPath],

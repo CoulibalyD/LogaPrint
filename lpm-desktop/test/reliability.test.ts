@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { resolveWorkstationStorageDir, WorkstationConfigStore } from '../src/main/config-store';
 import {
+  buildThermalJob,
   isThermalHtmlEmpty,
   printHtmlSilently,
   shouldUseWindowsGdiThermalEngine,
+  shortenThermalTailFeed,
   splitThermalHtmlIntoPages,
 } from '../src/main/html-printer';
 import { AppLogger } from '../src/main/logger';
@@ -232,6 +234,38 @@ test('printHtmlSilently refuse tout le lot si une souche est vide', async () => 
   assert.equal(result.success, false);
   assert.equal(result.errorCode, 'INVALID_PAYLOAD');
   assert.match(result.errorMessage ?? '', /vide/);
+});
+
+test('shortenThermalTailFeed réduit l’avance fixe du pilote POS-80 sans toucher au reste', () => {
+  const raster = [0x1d, 0x76, 0x30, 0x00, 0x01, 0x00, 0x01, 0x00, 0xaa];
+  const withCut = Buffer.from([...raster, 0x1b, 0x4a, 0x18, 0x1b, 0x4a, 0xff, 0x1d, 0x56, 0x01]);
+  const withoutCut = withCut.subarray(0, withCut.length - 3);
+
+  const short = shortenThermalTailFeed(withCut, 2);
+  assert.equal(short[14], 208); // distance au massicot (180) + 2 mm de marge (28)
+  assert.equal(short.length, withCut.length);
+  assert.deepEqual(short.subarray(0, 14), withCut.subarray(0, 14));
+  assert.deepEqual(short.subarray(15), withCut.subarray(15));
+  assert.equal(withCut[14], 0xff);
+  assert.equal(shortenThermalTailFeed(withoutCut, 2)[14], 208);
+
+  // Jamais moins que la distance au massicot, jamais plus que l'avance d'origine
+  assert.equal(shortenThermalTailFeed(withCut, -5)[14], 180);
+  assert.equal(shortenThermalTailFeed(withCut, 40)[14], 255);
+
+  // Motif absent, ou présent seulement au milieu de l'image : flux inchangé
+  assert.deepEqual(shortenThermalTailFeed(Buffer.from(raster), 2), Buffer.from(raster));
+  const inImage = Buffer.concat([withCut, Buffer.alloc(100)]);
+  assert.deepEqual(shortenThermalTailFeed(inImage, 2), inImage);
+});
+
+test('buildThermalJob protège le début de la tâche sans séparer les souches', () => {
+  const a = Buffer.from([0x1b, 0x40, 0x01]);
+  const b = Buffer.from([0x1b, 0x40, 0x02]);
+  const job = buildThermalJob([a, b]);
+  assert.equal(job.length, 1024 + 6);
+  assert.ok(job.subarray(0, 1024).every((byte) => byte === 0));
+  assert.deepEqual(job.subarray(1024), Buffer.concat([a, b]));
 });
 
 test('planWindowsThermalPage prend un format du pilote et réserve le sur-mesure au dernier recours', () => {
