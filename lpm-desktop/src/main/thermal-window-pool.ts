@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron';
+import { withTimeout } from './with-timeout';
 
 /**
  * Garde UNE fenêtre de rendu de tickets prête entre deux impressions : créer puis détruire un
@@ -45,7 +46,7 @@ export async function releaseThermalWindow(win: BrowserWindow, reusable: boolean
   if (reusable && !idleWindow) {
     try {
       // Le ticket du client ne reste pas chargé en mémoire
-      await win.loadURL('about:blank');
+      await withTimeout(win.loadURL('about:blank'), 5_000, 'Fenêtre de rendu figée.');
       if (!idleWindow && !win.isDestroyed()) {
         idleWindow = win;
         return;

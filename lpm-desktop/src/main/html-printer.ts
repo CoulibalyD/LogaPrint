@@ -989,13 +989,15 @@ async function printSingleHtmlDocument(params: {
 
     timer?.mark('window');
 
-    const loading = printWin.loadFile(tmpFile);
-    await (format === 'THERMAL_80'
-      ? withTimeout(loading, THERMAL_RENDER_TIMEOUT_MS, THERMAL_RENDER_TIMEOUT_MESSAGE)
-      : loading);
+    // Une fenêtre figée ferait attendre tous les tickets suivants : chaque étape a une limite.
+    const limited = <T>(step: Promise<T>): Promise<T> =>
+      format === 'THERMAL_80'
+        ? withTimeout(step, THERMAL_RENDER_TIMEOUT_MS, THERMAL_RENDER_TIMEOUT_MESSAGE)
+        : step;
+    await limited(printWin.loadFile(tmpFile));
 
     // Attend la fin du chargement des polices et images (logos, codes-barres, QR)
-    await printWin.webContents.executeJavaScript(
+    await limited(printWin.webContents.executeJavaScript(
       `
       (async () => {
         if (document.fonts && document.fonts.ready) {
@@ -1016,7 +1018,7 @@ async function printSingleHtmlDocument(params: {
       })();
       `,
       true,
-    );
+    ));
 
     timer?.mark('load');
 
@@ -1041,10 +1043,9 @@ async function printSingleHtmlDocument(params: {
     };
 
     if (format === 'THERMAL_80') {
-      await assertThermalContentVisible(printWin.webContents);
-      const contentHeightPx: number = await printWin.webContents.executeJavaScript(
-        MEASURE_THERMAL_CONTENT_HEIGHT_JS,
-        true,
+      await limited(assertThermalContentVisible(printWin.webContents));
+      const contentHeightPx: number = await limited(
+        printWin.webContents.executeJavaScript(MEASURE_THERMAL_CONTENT_HEIGHT_JS, true),
       );
 
       const thermalPageSize = computeThermalPageSizeMicrons(
